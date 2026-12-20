@@ -1,0 +1,195 @@
+# Catalogue de métadonnées du lakehouse ELAN (source de vérité, versionnée dans Git).
+# jobs/catalog.py le confronte au schéma réel des tables (détection de dérive), l'enregistre
+# dans le metastore Spark SQL (COMMENT + TBLPROPERTIES, interrogeable via le Thrift Server),
+# le publie dans serving.data_catalog et génère docs/catalogue.md.
+#
+# Classification : public | interne | personnel (pseudonymisé) | personnel_direct (identifiant)
+owners:
+  ingestion: "Rôle 1 — ingestion, lakehouse et qualité"
+  analytics: "Rôle 2 — analytics et ML"
+  gouvernance: "Rôle 3 — orchestration, visualisation et gouvernance"
+
+tables:
+  silver.payments:
+    layer: silver
+    description: Tentatives de paiement du ELAN, capturées par Debezium, montants convertis de centimes en MAD.
+    owner: ingestion
+    classification: interne
+    retention: "180 jours"
+    upstream: [bronze.kafka_raw]
+  gold.kpi_commerce_minute:
+    layer: gold
+    description: Indicateurs de la boutique ELAN, publiés vers elan_commerce.kpi_1min après le médaillon.
+    owner: analytics
+    classification: interne
+    retention: "180 jours"
+    upstream: [silver.events]
+  bronze.kafka_raw:
+    layer: bronze
+    description: Messages Kafka bruts (événements web et CDC Debezium), sans transformation ni perte.
+    owner: ingestion
+    classification: personnel_direct
+    retention: "180 jours ; messages pg.app.users et commerce.public.users masqués après 30 jours (job rgpd_retention)"
+    partitioned_by: [topic, ingest_date]
+    upstream: [kafka:ecom.events, kafka:commerce.public.users, kafka:commerce.public.products, kafka:commerce.public.orders, kafka:commerce.public.order_lines, kafka:commerce.public.payments, kafka:pg.app.users, kafka:pg.app.products, kafka:pg.app.orders, kafka:pg.app.order_lines]
+    columns:
+      topic: Topic Kafka
+      partition: Partition Kafka
+      offset: Offset Kafka (avec topic+partition, identifiant unique du message)
+      kafka_ts: Horodatage d'écriture dans Kafka
+      key: Clé du message (session_id ou clé primaire)
+      value: {desc: Charge utile JSON brute, classification: personnel_direct}
+      ingestion_ts: Horodatage d'ingestion dans le lakehouse
+      source: kafka-events ou debezium-cdc
+      ingest_date: Date d'ingestion (partition)
+
+  silver.events:
+    layer: silver
+    description: Événements de navigation et d'achat nettoyés, typés, dédupliqués (event_id) et pseudonymisés.
+    owner: ingestion
+    classification: personnel
+    retention: "24 mois"
+    partitioned_by: [event_date]
+    upstream: [bronze.kafka_raw]
+    quality: "Suite Great Expectations silver-entree_events (jobs/common/transforms.py QUALITY_RULES)"
+    columns:
+      event_id: Identifiant unique de l'événement (clé de déduplication)
+      event_type: session_start, page_view, add_to_cart, remove_from_cart, order_created, payment_succeeded, payment_failed
+      event_time: Horodatage métier (UTC)
+      event_date: Date de l'événement (partition)
+      session_id: Identifiant de session navigateur
+      user_key: {desc: "Identifiant client pseudonymisé (SHA-256 salé, clé secrète hors lakehouse)", classification: personnel}
+      device: mobile, desktop, tablet ou bot
+      traffic_source: direct, search, social, email, ads, crawler
+      city: {desc: Ville (granularité volontairement grossière), classification: personnel}
+      product_id: Produit concerné
+      category: Catégorie produit
+      price: Prix unitaire (MAD)
+      qty: Quantité
+      order_id: Commande concernée
+      amount: Montant de la commande (MAD)
+      payment_method: carte, paiement_livraison, portefeuille
+      producer: generator ou webapp
+      is_bot: Trafic de robot d'indexation (exclu en logique v2)
+      ingestion_ts: Horodatage d'ingestion
+      source: Source technique
+
+  silver.quarantine_events:
+    layer: silver
+    description: Événements rejetés par les contrôles qualité, avec la liste des règles violées.
+    owner: ingestion
+    classification: personnel_direct
+    retention: "30 jours"
+    upstream: [bronze.kafka_raw]
+    columns:
+      _raw: {desc: JSON brut rejeté, classification: personnel_direct}
+      _errors: Règles de qualité violées
+      kafka_ts: Horodatage Kafka
+      ingestion_ts: Horodatage d'ingestion
+      _partition: Partition Kafka
+      _offset: Offset Kafka
+      batch_id: Micro-lot Spark
+
+  silver.orders:
+    layer: silver
+    description: État courant des commandes, reconstruit depuis le CDC Debezium (dernière version par id).
+    owner: ingestion
+    classification: personnel
+    retention: "10 ans (obligation comptable)"
+    upstream: [bronze.kafka_raw]
+    columns:
+      id: Identifiant commande
+      user_key: {desc: Client pseudonymisé, classification: personnel}
+      session_id: Session ayant créé la commande
+      status: en attente de paiement, payée, paiement refusé
+      total: Montant total (MAD)
+      payment_method: Moyen de paiement
+      city: {desc: Ville de livraison, classification: personnel}
+      created_at: Création
+      updated_at: Dernière mise à jour
+      _op: Opération CDC (c, u, d, r)
+      _cdc_ts_ms: Horodatage Debezium
+      _cdc_seq: Ordre de la modification (partition*1e12 + offset)
+
+  silver.order_lines:
+    layer: silver
+    description: Lignes de commande (CDC), prix figés au moment de l'achat.
+    owner: ingestion
+    classification: interne
+    retention: "10 ans"
+    upstream: [bronze.kafka_raw]
+
+  silver.products:
+    layer: silver
+    description: Catalogue produits (CDC).
+    owner: ingestion
+    classification: public
+    retention: illimitée
+    upstream: [bronze.kafka_raw]
+
+  silver.customers:
+    layer: silver
+    description: Clients pseudonymisés (sans nom ni e-mail), âge en tranche, consentement marketing.
+    owner: ingestion
+    classification: personnel
+    retention: "3 ans après la dernière commande"
+    upstream: [bronze.kafka_raw]
+
+  gold.kpi_daily:
+    layer: gold
+    description: Indicateurs journaliers par catégorie (CA, commandes, échecs, conversion, panier moyen).
+    owner: analytics
+    classification: interne
+    retention: illimitée
+    upstream: [silver.events]
+  gold.funnel_daily:
+    layer: gold
+    description: Entonnoir de conversion par jour, appareil et canal.
+    owner: analytics
+    classification: interne
+    retention: illimitée
+    upstream: [silver.events]
+  gold.sales_cube:
+    layer: gold
+    description: Cube OLAP Spark SQL (GROUP BY CUBE) mois x catégorie x paiement x appareil x ville.
+    owner: analytics
+    classification: interne
+    retention: illimitée
+    upstream: [silver.orders, silver.order_lines, silver.events]
+  gold.customer_profiles:
+    layer: gold
+    description: Profil RFM par client pseudonymisé et segment.
+    owner: analytics
+    classification: personnel
+    retention: "3 ans"
+    upstream: [silver.orders]
+  gold.session_features:
+    layer: gold
+    description: Features ML par session panier (point-in-time), cible = paiement réussi.
+    owner: analytics
+    classification: personnel
+    retention: "24 mois"
+    upstream: [silver.events]
+  gold.abandon_risk:
+    layer: gold
+    description: Score de risque d'abandon des paniers récents (modèle champion MLflow).
+    owner: analytics
+    classification: personnel
+    retention: "90 jours"
+    upstream: [gold.session_features, silver.customers]
+  gold.model_metrics:
+    layer: gold
+    description: Historique des métriques d'évaluation des modèles entraînés.
+    owner: analytics
+    classification: interne
+    retention: illimitée
+    upstream: [gold.session_features]
+
+rgpd:
+  responsable_traitement: "ELAN (projet académique)"
+  finalites:
+    - "Exécution des commandes (base légale : contrat)"
+    - "Pilotage commercial et détection d'anomalies (intérêt légitime, données agrégées)"
+    - "Prédiction d'abandon de panier et relance (consentement marketing)"
+  droits: "Accès et effacement depuis la page Profil ; traitement par le job rgpd_erasure (Airflow)"
+  references: "RGPD UE 2016/679 ; loi marocaine 09-08 (CNDP)"

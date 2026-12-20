@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Élan — boutique en ligne</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23111'/><text x='16' y='22' font-family='Arial' font-weight='700' font-size='17' fill='white' text-anchor='middle'>É</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+</head>
+<body>
+  <div class="annonce" id="annonce">
+    <div class="annonce-defile">
+      <span>Livraison offerte partout au Maroc</span><span>Retours gratuits sous 14 jours</span><span>Paiement 100 % sécurisé</span>
+    </div>
+  </div>
+
+  <header class="entete" id="entete">
+    <div class="conteneur entete-ligne">
+      <nav class="nav-principale">
+        <a href="#/boutique" data-nav="boutique">Tout</a>
+        <span class="nav-cats" id="nav-cats"></span>
+      </nav>
+      <a href="#/" class="logo" aria-label="Élan, accueil">ÉLAN</a>
+      <div class="actions-entete">
+        <form class="recherche" id="form-recherche" role="search">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20.5 20.5-4-4"/></svg>
+          <input id="champ-recherche" type="search" placeholder="Rechercher" aria-label="Rechercher un produit">
+        </form>
+        <a href="#/favoris" class="icone-btn" aria-label="Mes favoris">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 5.6a4.9 4.9 0 0 0-7 0l-.5.6-.5-.6a4.9 4.9 0 0 0-7 7l.6.6L12 20l6.9-6.8.6-.6a4.9 4.9 0 0 0 0-7z"/></svg>
+          <span class="pastille" id="nb-favoris" hidden>0</span>
+        </a>
+        <div class="menu-compte">
+          <button class="icone-btn" id="btn-compte" aria-label="Mon compte">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+          </button>
+          <div class="menu-deroulant" id="menu-compte" hidden></div>
+        </div>
+        <button class="icone-btn" id="btn-panier" aria-label="Mon panier">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14l-1.2 12H6.2z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>
+          <span class="pastille" id="nb-panier" hidden>0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="page" class="page"></main>
+
+  <footer class="pied">
+    <div class="conteneur">
+      <div class="pied-haut">
+        <div class="pied-marque">
+          <a href="#/" class="logo logo-clair">ÉLAN</a>
+          <p>Des essentiels bien choisis, livrés partout au Maroc.</p>
+        </div>
+        <div class="pied-grille">
+          <div>
+            <h4>Boutique</h4>
+            <a href="#/boutique">Tous les produits</a>
+            <a href="#/boutique?tri=ventes">Meilleures ventes</a>
+            <a href="#/boutique?tri=prix-asc">Petits prix</a>
+            <a href="#/favoris">Favoris</a>
+          </div>
+          <div>
+            <h4>Compte</h4>
+            <a href="#/commandes">Mes commandes</a>
+            <a href="#/connexion">Connexion</a>
+            <a href="#/inscription">Créer un compte</a>
+            <a href="/confidentialite">Mes données et confidentialité</a>
+          </div>
+          <div>
+            <h4>Équipe</h4>
+            <a href="http://localhost:8501" target="_blank" rel="noopener">Espace pro</a>
+            <span>Processus décisionnel Big Data · EMSI</span>
+            <span>IA &amp; Data · 2026–2027</span>
+          </div>
+        </div>
+      </div>
+      <div class="pied-bas">
+        <span>© 2026 Élan</span>
+        <span>Projet académique · paiements simulés · photos Unsplash</span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="voile" id="voile" hidden></div>
+  <aside class="tiroir" id="tiroir-panier" aria-label="Panier" aria-hidden="true"></aside>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="/static/app.js?v=6"></script>
+</body>
+</html>

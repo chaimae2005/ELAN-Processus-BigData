@@ -1,0 +1,9 @@
+# Dépendances du driver Spark exécuté par Airflow (mlflow-skinny : n'impose pas de version de Flask à Airflow)
+pyspark==3.5.3
+delta-spark==3.2.1
+great_expectations==0.18.19
+mlflow-skinny==2.17.2
+psycopg2-binary==2.9.10
+pyyaml==6.0.2
+pandas==2.1.4
+numpy==1.26.4

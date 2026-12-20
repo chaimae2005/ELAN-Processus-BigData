@@ -1,0 +1,69 @@
+# Démonstration sur Docker avec 8 Go : mêmes données et traitements, Spark local.
+# Le cluster distribué reste disponible avec docker-compose.yml seul (12-16 Go).
+x-local-spark: &local-spark
+  profiles: [distributed]
+services:
+  superset:
+    environment:
+      ENABLE_SPARK_THRIFT: "false"
+  spark-master: *local-spark
+  spark-worker-1: *local-spark
+  spark-worker-2: *local-spark
+  stream-bronze: *local-spark
+  stream-silver: *local-spark
+  stream-gold: *local-spark
+  spark-thrift: *local-spark
+  connect:
+    environment:
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+  kafka:
+    environment:
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+  mlflow:
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000 --workers 1
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts --serve-artifacts
+  airflow-webserver:
+    environment:
+      AIRFLOW__WEBSERVER__WORKERS: "1"
+  airflow-scheduler:
+    environment:
+      SPARK_MASTER: local[2]
+      DRIVER_MEMORY: 768m
+      SHUFFLE_PARTITIONS: "2"
+      ML_QUICK: "true"
+      AIRFLOW__CORE__PARALLELISM: "1"
+      AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "1"
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+      AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL: "120"
+  stream-local:
+    build: { context: ./docker/spark }
+    image: elan/spark:3.5.3
+    env_file: .env
+    environment:
+      LAKE_ROOT: /lake
+      LAKE_FORMAT: delta
+      PG_HOST: postgres
+      KAFKA_BOOTSTRAP: kafka:29092
+      SPARK_MASTER: local[2]
+      SPARK_DRIVER_HOST: stream-local
+      MAX_OFFSETS_PER_TRIGGER: "10000"
+      SPARK_WORKER_DIR: /tmp/spark-work
+      SPARK_LOG_DIR: /tmp/spark-logs
+      DRIVER_MEMORY: 1g
+      SHUFFLE_PARTITIONS: "2"
+      LOGIC_VERSION: ${LOGIC_VERSION:-1}
+      BUSINESS_SOURCE: ${BUSINESS_SOURCE:-commerce}
+    volumes:
+      - lake:/lake
+      - ./jobs:/opt/jobs
+      - ./governance:/opt/governance
+      - ./docs:/opt/docs
+    command: [sh, /opt/jobs/submit.sh, stream_local.py]
+    depends_on:
+      lake-init: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+    restart: unless-stopped
+    networks: [elan]

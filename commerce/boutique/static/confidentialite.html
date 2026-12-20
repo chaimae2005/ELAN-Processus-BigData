@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Élan — Mes données</title><link rel="stylesheet" href="/static/styles.css?v=6">
+<style>main{max-width:860px;margin:60px auto;padding:24px}section{padding:28px 0;border-bottom:1px solid #ddd}h1{font-size:42px;margin:30px 0}h2{margin-bottom:16px}p{line-height:1.7;margin:15px 0}button{cursor:pointer}label{display:block;margin:20px 0}#message{padding:15px 0}</style></head>
+<body><main><a class="logo" href="/">ÉLAN</a><h1>Mes données et confidentialité</h1>
+<p>Vous gardez la main sur vos préférences et les données de votre compte. Les paiements de cette boutique académique sont simulés.</p>
+<div id="connexion" hidden><p>Connectez-vous pour consulter vos préférences et télécharger vos données.</p><a class="btn btn-noir" href="/#/connexion">Se connecter</a></div>
+<div id="compte" hidden>
+<section><h2>Vos préférences</h2><p>La relance commerciale reste facultative. Vous pouvez changer ce choix à tout moment.</p>
+<label><input type="checkbox" id="accord"> J’accepte les offres et relances commerciales.</label><button class="btn btn-noir" id="enregistrer">Enregistrer</button></section>
+<section><h2>Télécharger mes données</h2><p>Le fichier contient votre compte, vos préférences et vos commandes, sans votre mot de passe.</p><a class="btn btn-contour" href="/api/mes-donnees">Télécharger le fichier JSON</a></section>
+<section><h2>Demander l’effacement</h2><p>Cette demande désactive immédiatement votre accès. Le traitement de gouvernance efface ensuite les données identifiantes du compte et du lakehouse. L’équipe peut suivre l’avancement de la demande.</p><button class="btn btn-contour" id="effacer">Demander l’effacement</button></section>
+</div><p id="message" role="status"></p><p><a href="/">Retour à la boutique</a></p></main>
+<script>
+const message=document.querySelector('#message');
+async function api(url,body){const r=await fetch(url,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.detail||'Une erreur est survenue.');return d;}
+api('/api/confidentialite').then(d=>{document.querySelector('#compte').hidden=false;document.querySelector('#accord').checked=d.consent_marketing;}).catch(()=>document.querySelector('#connexion').hidden=false);
+document.querySelector('#enregistrer').onclick=async()=>{try{await api('/api/confidentialite/consentement',{accord:document.querySelector('#accord').checked});message.textContent='Vos préférences sont enregistrées.';}catch(e){message.textContent=e.message;}};
+document.querySelector('#effacer').onclick=async()=>{if(!confirm('Confirmer la demande d’effacement et la désactivation du compte ?'))return;try{const d=await api('/api/confidentialite/effacement',{});document.querySelector('#compte').hidden=true;message.textContent='Demande '+d.demande+' enregistrée. Votre compte est désactivé. Le traitement est en attente.';}catch(e){message.textContent=e.message;}};
+</script></body></html>

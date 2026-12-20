@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: elan
+    folder: ELAN
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
