@@ -1,34 +1,52 @@
+# Identité ÉLAN : bleu Majorelle, papier froid, police de la boutique.
 [theme]
 base = "light"
-primaryColor = "#24483E"
-backgroundColor = "#FAFAF8"
-secondaryBackgroundColor = "#F0F0EC"
-textColor = "#171C19"
-borderColor = "#DFE3DC"
-font = "sans-serif"
-baseRadius = "12px"
+primaryColor = "#4B3FD1"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F4FA"
+textColor = "#1B1D2E"
+borderColor = "#DDDFEC"
+font = "Inter, sans-serif"
+headingFont = "'Inter Tight', Inter, sans-serif"
+baseFontSize = 15
+baseRadius = "8px"
 buttonRadius = "8px"
-metricValueFontSize = "2rem"
-metricValueFontWeight = 650
-headingFontSizes = ["34px", "26px", "20px", "17px", "15px", "13px"]
+metricValueFontSize = "1.7rem"
+metricValueFontWeight = 600
+headingFontSizes = ["30px", "22px", "17px", "16px", "15px", "14px"]
 headingFontWeights = [650, 650, 600, 600, 600, 600]
-paddingTop = "1.5rem"
-paddingBottom = "2rem"
-chartCategoricalColors = ["#24483E", "#BE7845", "#768B80", "#C5B393", "#8B8278", "#A5B9AC"]
-dataframeHeaderBackgroundColor = "#F0F0EC"
-dataframeHeaderTextColor = "#24382C"
+paddingTop = "2rem"
+paddingBottom = "3rem"
+chartCategoricalColors = ["#4B3FD1", "#D07F00", "#2B8FC4", "#C2324B"]
+greenColor = "#12876A"
+orangeColor = "#B56E00"
+redColor = "#C2324B"
+violetColor = "#4B3FD1"
+dataframeHeaderBackgroundColor = "#F6F7FB"
+dataframeHeaderTextColor = "#5C6078"
 
 [theme.sidebar]
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F0F0EC"
-textColor = "#24382C"
-borderColor = "#DFE3DC"
-linkColor = "#24483E"
-paddingTop = "1rem"
+backgroundColor = "#17163D"
+secondaryBackgroundColor = "#2A2864"
+textColor = "#D5D4EE"
+borderColor = "#2A2864"
+primaryColor = "#8F86F5"
+linkColor = "#FFFFFF"
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/inter.woff2"
+weight = "100 900"
+
+[[theme.fontFaces]]
+family = "Inter Tight"
+url = "app/static/inter-tight.woff2"
+weight = "100 900"
 
 [server]
 headless = true
 runOnSave = true
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

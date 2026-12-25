@@ -12,11 +12,20 @@ owners:
 tables:
   silver.payments:
     layer: silver
-    description: Tentatives de paiement du ELAN, capturées par Debezium, montants convertis de centimes en MAD.
+    description: Tentatives de paiement de la boutique ÉLAN, capturées par Debezium, montants convertis de centimes en MAD.
     owner: ingestion
     classification: interne
-    retention: "180 jours"
+    retention: "10 ans (obligation comptable)"
     upstream: [bronze.kafka_raw]
+    columns:
+      id: "Identifiant du paiement"
+      order_id: "Commande payée"
+      status: "REUSSI ou ECHOUE"
+      amount: "Montant (MAD)"
+      created_at: "Date de la tentative"
+      _op: "Opération CDC (c, u, d, r)"
+      _cdc_ts_ms: "Horodatage Debezium"
+      _cdc_seq: "Ordre de la modification (partition*1e12 + offset)"
   gold.kpi_commerce_minute:
     layer: gold
     description: Indicateurs de la boutique ELAN, publiés vers elan_commerce.kpi_1min après le médaillon.
@@ -24,6 +33,18 @@ tables:
     classification: interne
     retention: "180 jours"
     upstream: [silver.events]
+    columns:
+      window_start: "Début de la minute (UTC)"
+      category: "Catégorie produit, ou « Toutes » pour le total"
+      vues: "Pages produit vues"
+      paniers: "Ajouts au panier"
+      commandes: "Commandes créées"
+      payees: "Paiements réussis"
+      echecs: "Paiements refusés"
+      sessions: "Sessions démarrées"
+      ca: "Chiffre d'affaires encaissé (MAD)"
+      logic_version: "Version de la logique métier (1 = tout le trafic, 2 = sans robots)"
+      _batch_id: "Micro-lot Spark ayant écrit la ligne"
   bronze.kafka_raw:
     layer: bronze
     description: Messages Kafka bruts (événements web et CDC Debezium), sans transformation ni perte.
@@ -118,6 +139,16 @@ tables:
     classification: interne
     retention: "10 ans"
     upstream: [bronze.kafka_raw]
+    columns:
+      order_id: "Commande"
+      product_id: "Produit"
+      name: "Libellé (vide pour la boutique, voir silver.products)"
+      category: "Catégorie (vide pour la boutique, voir silver.products)"
+      qty: "Quantité"
+      unit_price: "Prix unitaire au moment de l'achat (MAD)"
+      _op: "Opération CDC (c, u, d, r)"
+      _cdc_ts_ms: "Horodatage Debezium"
+      _cdc_seq: "Ordre de la modification (partition*1e12 + offset)"
 
   silver.products:
     layer: silver
@@ -126,6 +157,16 @@ tables:
     classification: public
     retention: illimitée
     upstream: [bronze.kafka_raw]
+    columns:
+      id: "Identifiant produit"
+      name: "Libellé"
+      category: "Catégorie"
+      price: "Prix courant (MAD)"
+      active: "Produit en vente"
+      updated_at: "Dernière mise à jour"
+      _op: "Opération CDC (c, u, d, r)"
+      _cdc_ts_ms: "Horodatage Debezium"
+      _cdc_seq: "Ordre de la modification (partition*1e12 + offset)"
 
   silver.customers:
     layer: silver
@@ -134,7 +175,52 @@ tables:
     classification: personnel
     retention: "3 ans après la dernière commande"
     upstream: [bronze.kafka_raw]
+    columns:
+      user_key: {desc: Client pseudonymisé, classification: personnel}
+      city: {desc: Ville, classification: personnel}
+      age_band: {desc: Tranche d'âge, classification: personnel}
+      consent_marketing: "Consentement marketing en vigueur"
+      signup_ts: "Date d'inscription"
+      is_deleted: "Compte supprimé"
+      _cdc_seq: "Ordre de la modification (partition*1e12 + offset)"
 
+  gold.kpi_minute:
+    layer: gold
+    description: Indicateurs temps réel par minute et par catégorie, écrits par le flux Gold.
+    owner: analytics
+    classification: interne
+    retention: illimitée
+    upstream: ["silver.events"]
+    columns:
+      window_start: "Début de la minute (UTC)"
+      category: "Catégorie produit, ou « Toutes » pour le total"
+      vues: "Pages produit vues"
+      paniers: "Ajouts au panier"
+      commandes: "Commandes créées"
+      payees: "Paiements réussis"
+      echecs: "Paiements refusés"
+      sessions: "Sessions démarrées"
+      ca: "Chiffre d'affaires encaissé (MAD)"
+      logic_version: "Version de la logique métier (1 = tout le trafic, 2 = sans robots)"
+      _batch_id: "Micro-lot Spark ayant écrit la ligne"
+  gold.kpi_minute_v2:
+    layer: gold
+    description: Indicateurs par minute recalculés depuis le journal Kafka par le rejeu Kappa (logique v2, sans robots).
+    owner: analytics
+    classification: interne
+    retention: illimitée
+    upstream: ["kafka:ecom.events"]
+    columns:
+      window_start: "Début de la minute (UTC)"
+      category: "Catégorie produit, ou « Toutes » pour le total"
+      vues: "Pages produit vues"
+      paniers: "Ajouts au panier"
+      commandes: "Commandes créées"
+      payees: "Paiements réussis"
+      echecs: "Paiements refusés"
+      sessions: "Sessions démarrées"
+      ca: "Chiffre d'affaires encaissé (MAD)"
+      logic_version: "Version de la logique métier (1 = tout le trafic, 2 = sans robots)"
   gold.kpi_daily:
     layer: gold
     description: Indicateurs journaliers par catégorie (CA, commandes, échecs, conversion, panier moyen).
@@ -142,6 +228,21 @@ tables:
     classification: interne
     retention: illimitée
     upstream: [silver.events]
+    columns:
+      category: "Catégorie produit, ou « Toutes » pour le total"
+      vues: "Pages produit vues"
+      paniers: "Ajouts au panier"
+      commandes: "Commandes créées"
+      payees: "Paiements réussis"
+      echecs: "Paiements refusés"
+      sessions: "Sessions démarrées"
+      ca: "Chiffre d'affaires encaissé (MAD)"
+      logic_version: "Version de la logique métier (1 = tout le trafic, 2 = sans robots)"
+      jour: "Jour (UTC)"
+      tentatives: "Paiements réussis + refusés"
+      taux_echec_pct: "Paiements refusés / tentatives (%)"
+      conversion_pct: "Paiements réussis / sessions (%)"
+      panier_moyen: "CA / paiements réussis (MAD)"
   gold.funnel_daily:
     layer: gold
     description: Entonnoir de conversion par jour, appareil et canal.
@@ -149,20 +250,50 @@ tables:
     classification: interne
     retention: illimitée
     upstream: [silver.events]
+    columns:
+      jour: "Jour (UTC)"
+      device: "Appareil"
+      traffic_source: "Canal d'acquisition"
+      sessions: "Sessions"
+      visites_produit: "Sessions ayant vu un produit"
+      ajouts_panier: "Sessions ayant ajouté au panier"
+      commandes: "Sessions ayant commandé"
+      paiements: "Sessions ayant payé"
   gold.sales_cube:
     layer: gold
     description: Cube OLAP Spark SQL (GROUP BY CUBE) mois x catégorie x paiement x appareil x ville.
     owner: analytics
     classification: interne
     retention: illimitée
-    upstream: [silver.orders, silver.order_lines, silver.events]
+    upstream: [silver.orders, silver.order_lines, silver.products, silver.payments, silver.events]
+    columns:
+      mois: "Mois (AAAA-MM), ou « Tous »"
+      categorie: "Catégorie, ou « Toutes »"
+      moyen_paiement: "Moyen de paiement, ou « Tous »"
+      appareil: "Appareil, ou « Tous »"
+      ville: "Ville de livraison, ou « Toutes »"
+      niveau_agregation: "grouping_id Spark (0 = détail, 31 = total général)"
+      commandes: "Commandes distinctes"
+      commandes_payees: "Commandes payées"
+      commandes_refusees: "Commandes en attente après un paiement refusé"
+      chiffre_affaires: "CA des commandes payées (MAD)"
+      panier_moyen: "CA / commandes payées (MAD)"
   gold.customer_profiles:
     layer: gold
     description: Profil RFM par client pseudonymisé et segment.
     owner: analytics
     classification: personnel
     retention: "3 ans"
-    upstream: [silver.orders]
+    upstream: [silver.orders, silver.payments]
+    columns:
+      user_key: {desc: Client pseudonymisé, classification: personnel}
+      nb_commandes: "Nombre de commandes"
+      nb_payees: "Commandes payées"
+      montant_total: "Total payé (MAD)"
+      panier_moyen: "Panier moyen payé (MAD)"
+      taux_refus: "Part des commandes refusées"
+      recence_jours: "Jours depuis la dernière commande"
+      segment: "Fidèle, Actif, À relancer ou Inactif"
   gold.session_features:
     layer: gold
     description: Features ML par session panier (point-in-time), cible = paiement réussi.
@@ -170,6 +301,35 @@ tables:
     classification: personnel
     retention: "24 mois"
     upstream: [silver.events]
+    columns:
+      session_id: "Session"
+      debut: "Début de session"
+      fin_navigation: "Dernier événement de navigation"
+      user_key: {desc: Client pseudonymisé, classification: personnel}
+      device: "Appareil"
+      traffic_source: "Canal d'acquisition"
+      nb_vues: "Pages produit vues"
+      nb_produits_distincts: "Produits distincts vus"
+      nb_ajouts: "Ajouts au panier"
+      nb_retraits: "Retraits du panier"
+      valeur_panier: "Valeur du panier (MAD)"
+      prix_max_panier: "Prix unitaire maximal ajouté (MAD)"
+      categorie_principale: "Catégorie la plus ajoutée"
+      label: "Cible, 1 si paiement réussi"
+      a_commande: "1 si une commande a été créée (non utilisé par le modèle)"
+      duree_s: "Durée de navigation (s)"
+      heure: "Heure de début (UTC)"
+      jour_semaine: "Jour de la semaine (1 = dimanche)"
+      week_end: "1 le samedi et le dimanche"
+      soiree: "1 entre 19 h et 23 h"
+      connecte: "1 si le client est identifié"
+      ratio_retrait: "Retraits / ajouts"
+      hist_sessions_panier: "Sessions panier antérieures du client"
+      jours_depuis_derniere_session: "Jours depuis la session précédente (-1 si aucune)"
+      hist_achats: "Achats antérieurs au début de la session"
+      hist_taux_achat: "Achats / sessions panier antérieures (-1 si aucune)"
+      label_mature: "Vrai si l'issue de la session est connue"
+      date_session: "Date de la session (partition)"
   gold.abandon_risk:
     layer: gold
     description: Score de risque d'abandon des paniers récents (modèle champion MLflow).
@@ -177,6 +337,20 @@ tables:
     classification: personnel
     retention: "90 jours"
     upstream: [gold.session_features, silver.customers]
+    columns:
+      session_id: "Session"
+      user_key: {desc: Client pseudonymisé, classification: personnel}
+      date_session: "Date de la session"
+      device: "Appareil"
+      traffic_source: "Canal d'acquisition"
+      categorie_principale: "Catégorie principale du panier"
+      valeur_panier: "Valeur du panier (MAD)"
+      nb_ajouts: "Ajouts au panier"
+      proba_achat: "Probabilité d'achat prédite"
+      risque_abandon: "1 - probabilité d'achat"
+      niveau_risque: "faible, moyen ou élevé"
+      relance_autorisee: "Consentement marketing en vigueur"
+      a_achete_reel: "Issue réelle connue"
   gold.model_metrics:
     layer: gold
     description: Historique des métriques d'évaluation des modèles entraînés.
@@ -184,6 +358,19 @@ tables:
     classification: interne
     retention: illimitée
     upstream: [gold.session_features]
+    columns:
+      modele: "Algorithme Spark MLlib"
+      run_id: "Exécution MLflow"
+      validation_auc_pr: "AUC PR sur validation (critère de choix)"
+      auc_roc: "AUC ROC sur test"
+      auc_pr: "AUC PR sur test"
+      accuracy: "Exactitude sur test"
+      f1: "F1 pondéré sur test"
+      rappel_achat: "Rappel de la classe achat"
+      precision_achat_1: "Précision de la classe achat"
+      champion: "Modèle retenu"
+      entraine_le: "Date d'entraînement"
+      training_source: "Périmètre des données d'entraînement"
 
 rgpd:
   responsable_traitement: "ELAN (projet académique)"
@@ -191,5 +378,5 @@ rgpd:
     - "Exécution des commandes (base légale : contrat)"
     - "Pilotage commercial et détection d'anomalies (intérêt légitime, données agrégées)"
     - "Prédiction d'abandon de panier et relance (consentement marketing)"
-  droits: "Accès et effacement depuis la page Profil ; traitement par le job rgpd_erasure (Airflow)"
+  droits: "Accès et effacement depuis la page Confidentialité ; traitement par le job rgpd_erasure (Airflow)"
   references: "RGPD UE 2016/679 ; loi marocaine 09-08 (CNDP)"

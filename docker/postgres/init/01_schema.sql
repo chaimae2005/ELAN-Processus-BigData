@@ -154,7 +154,7 @@ CREATE TABLE serving.data_quality (
 );
 
 -- ---------- Publication logique pour Debezium (CDC) ----------
-ALTER TABLE app.users       REPLICA IDENTITY FULL;
+ALTER TABLE app.users       REPLICA IDENTITY DEFAULT;  -- RGPD : pas d'ancienne valeur nominative dans le CDC
 ALTER TABLE app.products    REPLICA IDENTITY FULL;
 ALTER TABLE app.orders      REPLICA IDENTITY FULL;
 ALTER TABLE app.order_lines REPLICA IDENTITY FULL;

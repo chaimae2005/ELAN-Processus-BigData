@@ -12,7 +12,11 @@ from common.spark import get_spark, read, write
 from common.transforms import business_events
 
 spark = get_spark("features")
-ev = business_events(read(spark, "silver", "events")).filter(~F.col("is_bot"))
+# Les sessions « ELAN-demo-o-* » ont été fabriquées par l'ancien module de démonstration des alertes :
+# achats tirés au hasard, durées fixes. Elles restent dans les ventes mais ne sont pas un comportement
+# de navigation à apprendre ni à évaluer.
+ev = (business_events(read(spark, "silver", "events")).filter(~F.col("is_bot"))
+      .filter(F.col("session_id").isNull() | ~F.col("session_id").startswith("ELAN-demo-o-")))
 
 t = F.col("event_type")
 browse = ev.filter(t.isin("session_start", "page_view", "add_to_cart", "remove_from_cart"))

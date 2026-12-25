@@ -6,13 +6,14 @@ enregistrée dans PostgreSQL et publiée dans Kafka pour le traitement temps ré
 Lancer en local :  uvicorn main:app --reload --port 8000   (depuis le dossier boutique/)
 """
 
-import json
 import os
 import re
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
 
 import bcrypt
 import psycopg2
@@ -85,10 +86,6 @@ def lire_un(sql, params=None):
 # ---------------------------------------------------------------------------
 # Kafka (facultatif : si Kafka est arrêté, la boutique fonctionne quand même)
 # ---------------------------------------------------------------------------
-TOPIC_PAR_TYPE = {
-    "page_view": "navigation", "product_view": "navigation", "add_to_cart": "navigation",
-    "order_created": "orders", "payment_succeeded": "payments", "payment_failed": "payments",
-}
 _producteur = None
 
 
@@ -104,8 +101,39 @@ def producteur():
     return _producteur or None
 
 
+MOTEURS = ("google.", "bing.", "duckduckgo.", "yahoo.", "ecosia.", "qwant.")
+RESEAUX = ("facebook.", "instagram.", "tiktok.", "linkedin.", "youtube.", "pinterest.", "whatsapp.", "t.co", "x.com")
+
+
+def appareil(request: Request) -> str:
+    """Type d'appareil déduit du navigateur (l'en-tête complet n'est jamais conservé)."""
+    ua = request.headers.get("user-agent", "").lower()
+    if re.search(r"bot\b|crawler|spider", ua):
+        return "bot"
+    if "ipad" in ua or "tablet" in ua or ("android" in ua and "mobile" not in ua):
+        return "tablet"
+    return "mobile" if re.search(r"mobi|iphone|android", ua) else "desktop"
+
+
+def canal(request: Request) -> str:
+    """Canal d'acquisition : paramètres utm_* d'abord, puis site de provenance."""
+    if appareil(request) == "bot":
+        return "crawler"
+    utm = (request.query_params.get("utm_medium", "") + " " + request.query_params.get("utm_source", "")).lower()
+    if re.search(r"mail|newsletter", utm):
+        return "email"
+    if re.search(r"\b(cpc|ppc|ads?|paid)\b", utm):
+        return "ads"
+    hote = (urlparse(request.headers.get("referer", "")).hostname or "").lower() + "."
+    if "social" in utm or any(hote.startswith(r) or "." + r in hote for r in RESEAUX):
+        return "social"
+    if any(hote.startswith(m) or "." + m in hote for m in MOTEURS):
+        return "search"
+    return "direct"
+
+
 def publier(request: Request, event_type, customer_id=None, order_id=None, product_id=None,
-            category=None, amount=None):
+            category=None, amount=None, qty=1, city=None, payment_method=None):
     session_id = request.session.setdefault("sid", f"s-{uuid.uuid4().hex[:12]}")
     evenement = {
         "event_id": str(uuid.uuid4()),
@@ -118,13 +146,16 @@ def publier(request: Request, event_type, customer_id=None, order_id=None, produ
         "product_id": f"p-{product_id}" if product_id else None,
         "category": category,
         "amount": amount,
+        "qty": qty,
+        "device": appareil(request),
+        "traffic_source": request.session.get("canal", "direct"),
+        "city": city,
+        "payment_method": payment_method,
     }
     p = producteur()
     if p is None:
         return
     try:
-        p.produce(TOPIC_PAR_TYPE[event_type], key=evenement["order_id"] or session_id,
-                  value=json.dumps(evenement, ensure_ascii=False))
         publier_bigdata(p, evenement, debut=not request.session.get("bigdata_started", False))
         request.session["bigdata_started"] = True
         p.poll(0)
@@ -140,7 +171,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 def utilisateur(request: Request, obligatoire=True):
     uid = request.session.get("uid")
-    user = lire_un("SELECT id, nom, email, role, active FROM users WHERE id = %s", (uid,)) if uid else None
+    user = lire_un("SELECT id, nom, email, role, active, city FROM users WHERE id = %s", (uid,)) if uid else None
     if not user or not user["active"]:
         request.session.pop("uid", None)
         if obligatoire:
@@ -191,8 +222,8 @@ def mes_donnees(request: Request):
     user = utilisateur(request)
     export = {
         "compte": public(user),
-        "preferences": lire_un("SELECT consent_marketing,created_at FROM users WHERE id=%s", (user["id"],)),
-        "commandes": lire("SELECT id,statut,total_cents,created_at FROM orders WHERE customer_id=%s", (user["id"],)),
+        "preferences": lire_un("SELECT consent_marketing,city,created_at FROM users WHERE id=%s", (user["id"],)),
+        "commandes": lire("SELECT id,statut,total_cents,payment_method,city,created_at FROM orders WHERE customer_id=%s", (user["id"],)),
         "lignes": lire("SELECT l.* FROM order_lines l JOIN orders o ON o.id=l.order_id WHERE o.customer_id=%s", (user["id"],)),
         "paiements": lire("SELECT p.* FROM payments p JOIN orders o ON o.id=p.order_id WHERE o.customer_id=%s", (user["id"],)),
     }
@@ -240,15 +271,32 @@ def inscription(data: Inscription, request: Request):
     return public(user)
 
 
+MAX_ECHECS, BLOCAGE_MIN = 5, 15
+
+
+def compte_bloque(user_id) -> bool:
+    """Vrai après 5 échecs en 15 minutes depuis la dernière connexion réussie."""
+    return lire_un("""SELECT count(*) AS n FROM audit_log WHERE user_id = %s AND action = 'ECHEC_CONNEXION'
+                      AND created_at > now() - make_interval(mins => %s)
+                      AND id > COALESCE((SELECT max(id) FROM audit_log WHERE user_id = %s AND action = 'CONNEXION'), 0)""",
+                   (user_id, BLOCAGE_MIN, user_id))["n"] >= MAX_ECHECS
+
+
 @app.post("/api/connexion")
 def connexion(data: Connexion, request: Request):
     user = lire_un("SELECT id, nom, email, role, active, password_hash FROM users WHERE email = %s",
                    (data.email.strip().lower(),))
+    if user and compte_bloque(user["id"]):
+        raise HTTPException(429, f"Trop de tentatives. Réessayez dans {BLOCAGE_MIN} minutes.")
     try:
         password_ok = bool(user) and bcrypt.checkpw(data.mot_de_passe.encode(), user["password_hash"].encode())
     except ValueError:
         password_ok = False
     if not password_ok:
+        if user:
+            with curseur() as cur:
+                cur.execute("INSERT INTO audit_log (user_id, action, target) VALUES (%s, 'ECHEC_CONNEXION', 'boutique')",
+                            (user["id"],))
         raise HTTPException(401, "E-mail ou mot de passe incorrect.")
     if not user["active"]:
         raise HTTPException(403, "Ce compte est désactivé.")
@@ -343,11 +391,12 @@ def produits():
 class Evenement(BaseModel):
     type: str
     product_id: int | None = None
+    quantite: int = Field(default=1, ge=1, le=20)
 
 
 @app.post("/api/evenement")
 def evenement(data: Evenement, request: Request):
-    if data.type not in ("page_view", "product_view", "add_to_cart"):
+    if data.type not in ("page_view", "product_view", "add_to_cart", "remove_from_cart"):
         raise HTTPException(400, "Type d'événement inconnu.")
     user = utilisateur(request, obligatoire=False)
     produit = None
@@ -356,7 +405,8 @@ def evenement(data: Evenement, request: Request):
     publier(request, data.type, customer_id=user["id"] if user else None,
             product_id=produit["id"] if produit else None,
             category=produit["categorie"] if produit else None,
-            amount=produit["prix_cents"] if produit else None)
+            amount=produit["prix_cents"] if produit else None,
+            qty=data.quantite, city=user["city"] if user else None)
     return {"ok": True}
 
 
@@ -368,12 +418,18 @@ class Ligne(BaseModel):
     quantite: int = Field(ge=1, le=20)
 
 
+Moyen = Literal["carte", "paiement_livraison", "portefeuille"]
+
+
 class NouvelleCommande(BaseModel):
     lignes: list[Ligne] = Field(min_length=1, max_length=50)
+    ville: str | None = Field(default=None, max_length=60)
+    moyen_paiement: Moyen = "carte"
 
 
 class Paiement(BaseModel):
     refus_banque: bool = False
+    moyen_paiement: Moyen | None = None
 
 
 def _categorie_principale(cur, order_id):
@@ -397,14 +453,19 @@ def creer_commande(data: NouvelleCommande, request: Request):
             raise HTTPException(409, "Un produit du panier n'est plus disponible.")
         total = sum(prix[pid] * q for pid, q in quantites.items())
         sid = request.session.setdefault("sid", f"s-{uuid.uuid4().hex[:12]}")
-        cur.execute("INSERT INTO orders (customer_id, total_cents, session_id) VALUES (%s, %s, %s) RETURNING id",
-                    (user["id"], total, "ELAN-" + sid))
+        ville = (data.ville or "").strip() or user["city"]
+        cur.execute("INSERT INTO orders (customer_id, total_cents, session_id, city, payment_method) "
+                    "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                    (user["id"], total, "ELAN-" + sid, ville, data.moyen_paiement))
         order_id = cur.fetchone()["id"]
         for pid, q in quantites.items():
             cur.execute("INSERT INTO order_lines (order_id, product_id, quantite, prix_unitaire_cents) "
                         "VALUES (%s, %s, %s, %s)", (order_id, pid, q, prix[pid]))
+        if ville != user["city"]:
+            cur.execute("UPDATE users SET city = %s WHERE id = %s", (ville, user["id"]))
         categorie = _categorie_principale(cur, order_id)
-    publier(request, "order_created", customer_id=user["id"], order_id=order_id, category=categorie, amount=total)
+    publier(request, "order_created", customer_id=user["id"], order_id=order_id, category=categorie, amount=total,
+            city=ville, payment_method=data.moyen_paiement)
     return {"id": order_id, "total_cents": total}
 
 
@@ -412,7 +473,8 @@ def creer_commande(data: NouvelleCommande, request: Request):
 def payer(order_id: int, data: Paiement, request: Request):
     user = utilisateur(request)
     with curseur() as cur:
-        cur.execute("SELECT id, total_cents, statut FROM orders WHERE id = %s AND customer_id = %s FOR UPDATE",
+        cur.execute("SELECT id, total_cents, statut, city, payment_method FROM orders "
+                    "WHERE id = %s AND customer_id = %s FOR UPDATE",
                     (order_id, user["id"]))
         commande = cur.fetchone()
         if not commande:
@@ -420,13 +482,17 @@ def payer(order_id: int, data: Paiement, request: Request):
         if commande["statut"] != "EN_ATTENTE":
             raise HTTPException(409, "Cette commande n'est plus en attente de paiement.")
         statut = "ECHOUE" if data.refus_banque else "REUSSI"
+        moyen = data.moyen_paiement or commande["payment_method"] or "carte"
+        if moyen != commande["payment_method"]:
+            cur.execute("UPDATE orders SET payment_method = %s WHERE id = %s", (moyen, order_id))
         cur.execute("INSERT INTO payments (order_id, statut, montant_cents) VALUES (%s, %s, %s)",
                     (order_id, statut, commande["total_cents"]))
         if statut == "REUSSI":
             cur.execute("UPDATE orders SET statut = 'PAYEE' WHERE id = %s", (order_id,))
         categorie = _categorie_principale(cur, order_id)
     publier(request, "payment_succeeded" if statut == "REUSSI" else "payment_failed", customer_id=user["id"],
-            order_id=order_id, category=categorie, amount=commande["total_cents"])
+            order_id=order_id, category=categorie, amount=commande["total_cents"],
+            city=commande["city"], payment_method=moyen)
     if statut == "ECHOUE":
         raise HTTPException(402, "Paiement refusé par la banque. Vérifiez votre carte ou réessayez.")
     return {"id": order_id, "statut": "PAYEE"}
@@ -469,7 +535,10 @@ app.mount("/static", StaticFiles(directory=ICI / "static"), name="static")
 
 
 @app.get("/")
-def accueil():
+def accueil(request: Request):
+    # Le canal est fixé à l'arrivée ; une nouvelle campagne utm_* le remplace.
+    if "canal" not in request.session or any(k.startswith("utm_") for k in request.query_params):
+        request.session["canal"] = canal(request)
     return FileResponse(ICI / "static" / "index.html")
 
 

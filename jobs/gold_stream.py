@@ -20,20 +20,22 @@ def process(events: DataFrame, batch_id: int) -> None:
     windows = events.select(F.date_trunc("minute", "event_time").alias("window_start")).distinct()
     if not windows.take(1):
         return
+    first_day, last_day = windows.agg(F.to_date(F.min("window_start")), F.to_date(F.max("window_start"))).first()
     source = (business_events(read(spark, "silver", "events"))
+              .filter(F.col("event_date").between(first_day, last_day))  # seules les partitions utiles sont lues
               .withColumn("window_start", F.date_trunc("minute", "event_time"))
               .join(windows, "window_start", "left_semi").drop("window_start"))
     kpis = compute_kpis(source, "minute", config.LOGIC_VERSION).persist()
     try:
         upsert(spark, kpis.withColumn("_batch_id", F.lit(batch_id)), "gold", "kpi_minute",
-               keys=["window_start", "category"], order_col="_batch_id", compare_order=False)
+               keys=["window_start", "category"], order_col="_batch_id", compare_order=False, range_col="window_start")
         pg.upsert_kpi_minute([r.asDict() for r in kpis.collect()])
         commerce_events = source.filter(F.col("producer").startswith("commerce-"))
         commerce_kpis = compute_kpis(commerce_events, "minute", config.LOGIC_VERSION)
         commerce_rows = [r.asDict() for r in commerce_kpis.collect()]
         if commerce_rows:
             upsert(spark, commerce_kpis.withColumn("_batch_id", F.lit(batch_id)), "gold", "kpi_commerce_minute",
-                   keys=["window_start", "category"], order_col="_batch_id", compare_order=False)
+                   keys=["window_start", "category"], order_col="_batch_id", compare_order=False, range_col="window_start")
             pg.publish_commerce_kpis(commerce_rows, commerce_events.agg(F.max("event_time")).first()[0])
             from common.commerce_alerts import evaluate as commerce_alerts
             log.warning("Évaluation des alertes ELAN : %s", commerce_alerts())

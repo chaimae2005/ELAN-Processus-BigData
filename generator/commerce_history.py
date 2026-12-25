@@ -1,6 +1,6 @@
 """Historique réaliste utilisant les produits et les tables de la boutique ÉLAN.
 
-python -m generator.commerce_history --days 10 --sessions-per-day 200
+python -m generator.commerce_history --days 30 --sessions-per-day 1000
 Les ventes simulées traversent le CDC, les événements traversent Kafka.
 """
 import argparse
@@ -10,33 +10,59 @@ import os
 import random
 
 import psycopg2
-from generator.generator import Shop, iso, kafka_producer, materialize, sessions_for_day, simulate_session
+from generator.generator import CITIES, Shop, kafka_producer, materialize, sessions_for_day, simulate_session, wchoice
+
+
+def connect():
+    return psycopg2.connect(host=os.environ.get("PG_HOST", "postgres"), dbname="elan_commerce",
+                            user="commerce_app", password=os.environ["APP_DB_PASSWORD"])
+
+
+def load_commerce_shop(conn, rng, n_customers):
+    """Catalogue réel de la boutique et clients synthétiques (créés s'ils manquent)."""
+    cur = conn.cursor()
+    for i in range(n_customers):
+        cur.execute("""INSERT INTO users(nom,email,password_hash,role,active,city,birth_year,consent_marketing)
+            VALUES (%s,%s,'!','CLIENT',false,%s,%s,%s) ON CONFLICT (email) DO NOTHING""",
+                    (f"Client synthétique {i+1}", f"bigdata.demo{i+1}@elan.invalid",
+                     wchoice(rng, CITIES), rng.randint(1960, 2006), rng.random() < 0.4))
+    cur.execute("SELECT id,nom,categorie,prix_cents FROM products WHERE active ORDER BY id")
+    products = [(f"ELAN-p-{pid}", name, cat, cents / 100) for pid, name, cat, cents in cur.fetchall()]
+    if not products:
+        raise RuntimeError("Le catalogue de la boutique doit être initialisé d'abord (lancer la plateforme).")
+    # Un client dont l'effacement est demandé ou traité ne doit plus rien acheter.
+    cur.execute("""SELECT id,city FROM users u WHERE email LIKE 'bigdata.demo%%@elan.invalid' AND deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM rgpd_requests r WHERE r.user_id=u.id) ORDER BY id""")
+    # La fidélité dépend de l'identifiant : un client garde le même comportement d'une exécution à l'autre.
+    customers = [(-uid, city, random.Random(uid).gauss(0, 0.55)) for uid, city in cur.fetchall()]
+    conn.commit()
+    cur.close()
+    return Shop(rng, products, customers)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--days", type=int, default=10)
-    ap.add_argument("--sessions-per-day", type=int, default=200)
-    ap.add_argument("--customers", type=int, default=200)
+    ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--sessions-per-day", type=int, default=1000)
+    ap.add_argument("--customers", type=int, default=0,
+                    help="0 = calculé selon le volume (environ 20 sessions par client)")
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--force", action="store_true", help="ajoute un historique même s'il en existe déjà un")
     args = ap.parse_args()
+    if args.customers <= 0:
+        args.customers = max(200, args.days * args.sessions_per_day // 20)
     rng = random.Random(args.seed)
-    conn = psycopg2.connect(host=os.environ.get("PG_HOST", "postgres"), dbname="elan_commerce",
-                            user="commerce_app", password=os.environ["APP_DB_PASSWORD"])
+    conn = connect()
     cur = conn.cursor()
-    for i in range(args.customers):
-        cur.execute("""INSERT INTO users(nom,email,password_hash,role,active,city,consent_marketing)
-            VALUES (%s,%s,'!','CLIENT',false,%s,%s) ON CONFLICT (email) DO NOTHING""",
-                    (f"Client synthétique {i+1}", f"bigdata.demo{i+1}@elan.invalid",
-                     rng.choice(["Casablanca", "Rabat", "Tanger", "Marrakech"]), rng.random() < 0.4))
-    cur.execute("SELECT id,nom,categorie,prix_cents FROM products WHERE active ORDER BY id")
-    products = [(f"ELAN-p-{pid}", name, cat, cents / 100) for pid, name, cat, cents in cur.fetchall()]
-    if not products:
-        raise RuntimeError("Le catalogue de la boutique doit être initialisé avant l'historique.")
-    cur.execute("SELECT id,city FROM users WHERE email LIKE 'bigdata.demo%%@elan.invalid' ORDER BY id")
-    customers = [(-uid, city, rng.gauss(0, 0.55)) for uid, city in cur.fetchall()]
+    cur.execute("SELECT count(*) FROM orders WHERE session_id LIKE 'ELAN-S-%%' AND created_at < now()-interval '1 day'")
+    existing = cur.fetchone()[0]
+    if existing and not args.force:
+        print(f"Historique déjà présent ({existing} commandes) : rien n'a été ajouté, pour ne pas doubler les ventes.")
+        return
     conn.commit()
-    shop, producer = Shop(rng, products, customers), kafka_producer()
+    shop = load_commerce_shop(conn, rng, args.customers)
+    customers = shop.customers
+    producer = kafka_producer()
     today, total, orders = dt.datetime.now(dt.timezone.utc).date(), 0, 0
     # Inclut le jour courant pour peupler aussi le dashboard de démonstration.
     for d in range(args.days - 1, -1, -1):

@@ -15,4 +15,4 @@ Le dashboard présente les ventes et alertes ; Grafana surveille les flux.
 Le rejeu Kappa compare deux logiques à partir du même journal Kafka.
 
 Les identifiants client sont pseudonymisés en Silver et les rôles séparent les accès.
-Les demandes d'effacement sont traitées par Airflow.
+Les demandes d'effacement sont traitées par Airflow, même si une étape précédente a échoué.

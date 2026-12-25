@@ -94,7 +94,6 @@ def simulate_session(shop: Shop, rng: random.Random, start: dt.datetime, scenari
     fav_cat = rng.choice(list(shop.by_cat))
 
     def add(etype, **kw):
-        nonlocal t
         events.append((t, {**base, "event_id": str(uuid.UUID(int=rng.getrandbits(128))), "event_type": etype, **kw}))
 
     add("session_start", category=fav_cat)
@@ -173,7 +172,9 @@ def materialize(rng, start, events):
     out = []
     for off, ev in events:
         ev = {**ev, "event_ts": iso(start + dt.timedelta(seconds=off))}
-        if rng.random() < 0.003:
+        # Les anomalies touchent la navigation : un paiement perdu ferait diverger le CA des
+        # événements (KPI) et celui des commandes (cube), alimentés par deux flux distincts.
+        if rng.random() < 0.004 and not ev.get("order_id"):
             ev = corrupt(rng, ev)
         out.append((off, ev))
         if rng.random() < 0.01:

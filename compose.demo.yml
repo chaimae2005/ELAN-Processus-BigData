@@ -31,6 +31,7 @@ services:
     environment:
       SPARK_MASTER: local[2]
       DRIVER_MEMORY: 768m
+      BUFFER_PAGE_SIZE: 1m
       SHUFFLE_PARTITIONS: "2"
       ML_QUICK: "true"
       AIRFLOW__CORE__PARALLELISM: "1"
@@ -51,7 +52,9 @@ services:
       MAX_OFFSETS_PER_TRIGGER: "10000"
       SPARK_WORKER_DIR: /tmp/spark-work
       SPARK_LOG_DIR: /tmp/spark-logs
-      DRIVER_MEMORY: 1g
+      DRIVER_MEMORY: 1536m
+      # Pages de 1 Mo : avec un petit tas Java, Spark ne trouve plus de blocs libres de 16 Mo et se bloque.
+      BUFFER_PAGE_SIZE: 1m
       SHUFFLE_PARTITIONS: "2"
       LOGIC_VERSION: ${LOGIC_VERSION:-1}
       BUSINESS_SOURCE: ${BUSINESS_SOURCE:-commerce}

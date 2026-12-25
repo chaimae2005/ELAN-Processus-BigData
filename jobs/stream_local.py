@@ -7,13 +7,14 @@ import time
 
 from common import config
 from common.pg import record_runtime
-from common.spark import exists, get_spark, read_stream
+from common.spark import exists, get_spark, read_stream, watch
 from bronze_ingest import start
 from silver_stream import process as silver
 from gold_stream import process as gold
 
 spark = get_spark("elan-medallion-local")
 queries = {"bronze": start(spark)}
+started_at = {"bronze": time.time()}
 last_heartbeat = 0.0
 try:
     while True:
@@ -27,13 +28,14 @@ try:
                                  .option("checkpointLocation", config.checkpoint(checkpoint))
                                  .trigger(processingTime="30 seconds")
                                  .queryName(name).start())
+                started_at[name] = time.time()
         for name, query in queries.items():
             if not query.isActive:
                 error = query.exception()
                 raise RuntimeError(f"Le flux {name} s'est arrêté : {error}")
         if time.time() - last_heartbeat >= 30:
             for name, query in queries.items():
-                record_runtime(name, query.isActive, (query.lastProgress or {}).get("batchId", -1))
+                watch(query, name, started_at[name])
             last_heartbeat = time.time()
         time.sleep(5)
 finally:

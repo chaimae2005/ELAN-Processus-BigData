@@ -3,8 +3,11 @@
 DAG principal « elan_chaine_complete » (quotidien, déclenchable à la main pour la démo) :
 
   controle_ingestion ─► gold_batch ─► qualite ─► features ─► entrainement (MLflow) ─► porte_qualite_modele ─► scoring
-                                                                                                         └► catalogue
-  rgpd_effacement ─► rgpd_retention_maintenance
+                                 └► catalogue
+  puis, même si une étape précédente a échoué : rgpd_effacement ─► rgpd_retention_maintenance
+
+La tâche « bilan_chaine » met l'exécution en échec si une étape a échoué : le RGPD est toujours
+traité, mais une erreur du ML ou de la qualité reste visible.
 
 DAG « elan_gold_horaire » : rafraîchit Gold + qualité toutes les heures.
 DAG « elan_rejeu_kappa » : retraitement depuis Kafka après un changement de logique (manuel).
@@ -92,6 +95,10 @@ def porte_qualite_modele(**_):
         raise AirflowException(f"AUC ROC {auc:.3f} < 0,65 : modèle refusé, scoring non publié")
 
 
+def bilan_chaine(**_):
+    raise AirflowException("Au moins une étape de la chaîne a échoué : consulter les tâches en rouge")
+
+
 with DAG(
     dag_id="elan_chaine_complete",
     description="Ingestion contrôlée -> Gold -> qualité -> ML (MLflow) -> scoring -> catalogue -> RGPD",
@@ -119,13 +126,17 @@ with DAG(
     catalogue = spark_task("catalogue_metadonnees", "catalog.py")
 
     with TaskGroup("gouvernance_rgpd") as rgpd:
-        erasure = spark_task("rgpd_effacement", "rgpd_erasure.py")
+        # Un droit des personnes ne doit pas dépendre de la réussite du ML ou de la qualité.
+        erasure = spark_task("rgpd_effacement", "rgpd_erasure.py", trigger_rule="all_done")
         retention = spark_task("rgpd_retention_maintenance", "rgpd_retention.py")
         erasure >> retention
 
     check >> gold >> ml
     gold >> catalogue
-    ml >> rgpd
+    [score, catalogue] >> erasure
+
+    bilan = PythonOperator(task_id="bilan_chaine", python_callable=bilan_chaine, trigger_rule="one_failed", retries=0)
+    [check, gold_batch, qualite, features, train, gate, score, catalogue, erasure, retention] >> bilan
 
 with DAG(
     dag_id="elan_gold_horaire",

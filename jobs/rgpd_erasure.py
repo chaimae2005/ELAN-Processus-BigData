@@ -6,7 +6,10 @@ Pour chaque client ayant demandé l'effacement depuis la page Profil :
   2. Lakehouse : suppression du client dans silver.customers et gold.customer_profiles,
      dé-liaison (user_key = NULL) dans silver.events / silver.orders / gold.session_features,
      masquage du user_id dans les messages Bronze et suppression des messages CDC « users » ;
-  3. VACUUM des tables Delta touchées : les anciens fichiers sont physiquement supprimés
+  3. second passage sur Bronze pour les demandes des 35 derniers jours : retire un message CDC
+     « users » arrivé pendant ou après le premier passage. Dans Kafka, les topics « users » sont
+     compactés (docker/kafka-init.sh) : la version anonymisée remplace les précédentes ;
+  4. VACUUM des tables Delta touchées : les anciens fichiers sont physiquement supprimés
      après la durée de rétention (7 jours), ce qui borne le temps d'effacement réel.
 Les agrégats (KPI, cube) restent exacts : ils ne contiennent aucune donnée personnelle.
 """
@@ -69,6 +72,31 @@ with commerce_connect() as conn, conn.cursor() as cur:
     requests += [(rid, uid, True) for rid, uid in cur.fetchall()]
 print(f"{len(requests)} demande(s) d'effacement en attente")
 
+
+def purge_late_messages():
+    """Supprime de Bronze les messages « users » encore nominatifs des clients déjà effacés."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT DISTINCT user_id FROM app.rgpd_requests WHERE kind='effacement'
+                       AND status='traitée' AND processed_at > now() - interval '35 days'""")
+        done = {"pg.app.users": [str(r[0]) for r in cur.fetchall()]}
+    with commerce_connect() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT DISTINCT user_id FROM public.rgpd_requests
+                       WHERE status='traitée' AND processed_at > now() - interval '35 days'""")
+        done["commerce.public.users"] = [str(r[0]) for r in cur.fetchall()]
+    for topic, ids in done.items():
+        if not ids:
+            continue
+        after_mail = F.get_json_object("value", "$.after.email")
+        before_mail = F.get_json_object("value", "$.before.email")
+        nominative = (F.coalesce(~after_mail.startswith("supprime-"), F.lit(False))
+                      | F.coalesce(~before_mail.startswith("supprime-"), F.lit(False)))
+        n = rewrite("bronze", "kafka_raw",
+                    (F.col("topic") == topic) & nominative
+                    & (F.coalesce(F.get_json_object("value", "$.after.id").isin(ids), F.lit(False))
+                       | F.coalesce(F.get_json_object("value", "$.before.id").isin(ids), F.lit(False))),
+                    delete=True)
+        print(f"Second passage Bronze, {topic} : {n} message(s) nominatif(s) supprimé(s)")
+
 for req_id, user_id, commerce in requests:
     lake_id = -user_id if commerce else user_id
     key = spark.range(1).select(pseudonymize(F.lit(lake_id)).alias("k")).first()["k"]
@@ -127,3 +155,5 @@ for req_id, user_id, commerce in requests:
             cur.execute("INSERT INTO app.audit_log(actor, action, detail) VALUES ('job rgpd_erasure', 'effacement', %s)",
                         (f"demande {req_id} : {detail}",))
     print(f"Demande {req_id} (client {user_id}) traitée : {detail}")
+
+purge_late_messages()

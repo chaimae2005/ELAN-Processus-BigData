@@ -3,6 +3,7 @@
 - Silver events : complétude, domaines de valeurs, unicité stricte de event_id (après déduplication)
 - Silver orders : statuts autorisés, montants positifs, identifiants uniques
 - Gold kpi_daily : cohérences métier (payées <= commandes, CA >= 0)
+- Paiements : réconciliation entre les événements web et le CDC (tolérance 1 %)
 Résultats -> serving.data_quality (Grafana / Superset) + rapport HTML dans le lakehouse.
 """
 import datetime as dt
@@ -47,6 +48,17 @@ results += quality.validate(kd, "kpi_daily", "gold", [
     ("expect_column_values_to_be_in_set", {"column": "coherent", "value_set": [True]}),
     ("expect_column_values_to_not_be_null", {"column": "jour"}),
 ])
+if exists(spark, "silver", "payments"):
+    # Deux flux indépendants (événements web et CDC) doivent raconter la même chose sur les paiements.
+    ev_pay = ev.filter((F.col("event_type") == "payment_succeeded") & F.col("producer").startswith("commerce-")
+                       & (F.col("event_date") >= since)).select("order_id").distinct()
+    cdc_pay = read(spark, "silver", "payments").filter((F.col("status") == "REUSSI")
+                       & (F.to_date("created_at") >= since)).select("order_id").distinct()
+    n_cdc = cdc_pay.count()
+    ecart = ev_pay.join(cdc_pay, "order_id", "left_anti").count() + cdc_pay.join(ev_pay, "order_id", "left_anti").count()
+    results.append({"run_at": dt.datetime.now(dt.timezone.utc), "layer": "gold", "dataset": "paiements",
+                    "expectation": "reconciliation_evenements_cdc(order_id)",
+                    "success": ecart <= max(5, 0.01 * n_cdc), "unexpected": ecart, "element_count": n_cdc})
 pg.insert_quality(results)
 
 ok = sum(r["success"] for r in results)

@@ -16,6 +16,10 @@ exec $SUBMIT \
   --conf spark.executor.memory="${EXECUTOR_MEMORY:-1g}" \
   --conf spark.driver.memory="${DRIVER_MEMORY:-1g}" \
   --conf spark.sql.shuffle.partitions="${SHUFFLE_PARTITIONS:-8}" \
+  --conf spark.driver.extraJavaOptions="-XX:+ExitOnOutOfMemoryError" \
+  --conf spark.ui.retainedJobs=50 --conf spark.ui.retainedStages=50 --conf spark.ui.retainedTasks=2000 \
+  --conf spark.sql.ui.retainedExecutions=10 --conf spark.sql.streaming.numRecentProgressUpdates=5 \
+  ${BUFFER_PAGE_SIZE:+--conf spark.buffer.pageSize=$BUFFER_PAGE_SIZE} \
   --py-files /tmp/common.zip \
   $JARS \
   /opt/jobs/$JOB "$@"

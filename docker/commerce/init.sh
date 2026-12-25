@@ -48,7 +48,11 @@ FROM public.alerts a JOIN public.alert_rules r ON r.code=a.rule_code;
 GRANT CONNECT ON DATABASE elan_commerce TO bi_reader;
 GRANT USAGE ON SCHEMA public TO bi_reader;
 GRANT SELECT ON kpi_1min,pipeline_status,v_alerts_public TO bi_reader;
-ALTER TABLE users REPLICA IDENTITY FULL;
+-- RGPD : « before » ne contient que la clé, sinon l'anonymisation republierait l'ancien nom dans Kafka.
+ALTER TABLE users REPLICA IDENTITY DEFAULT;
+-- Un e-mail n'a pas sa place dans le journal d'audit : l'identifiant du compte suffit.
+UPDATE audit_log SET target=regexp_replace(target, '[^ ]+@[^ ]+', 'compte') WHERE target LIKE '%@%';
+CREATE INDEX IF NOT EXISTS idx_audit_user_action ON audit_log(user_id, action, id);
 ALTER TABLE products REPLICA IDENTITY FULL;
 ALTER TABLE orders REPLICA IDENTITY FULL;
 ALTER TABLE order_lines REPLICA IDENTITY FULL;
@@ -56,4 +60,6 @@ ALTER TABLE payments REPLICA IDENTITY FULL;
 SELECT 'CREATE PUBLICATION dbz_commerce_publication FOR TABLE users,products,orders,order_lines,payments'
 WHERE NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname='dbz_commerce_publication') \gexec
 SQL
+psql -h postgres -U "$POSTGRES_USER" -d ecommerce -v ON_ERROR_STOP=1 \
+  -c "ALTER TABLE app.users REPLICA IDENTITY DEFAULT"
 echo 'Base ELAN initialisee, publication CDC prete.'

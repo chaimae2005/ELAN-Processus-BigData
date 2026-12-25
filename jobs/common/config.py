@@ -10,6 +10,9 @@ CDC_TOPIC_PATTERN = r"(pg\.app|commerce\.public)\..*"
 PSEUDO_SECRET = os.environ.get("PSEUDO_SECRET", "local-dev-secret")
 # Version de la logique métier Gold (le rejeu Kappa permet de passer de v1 à v2)
 LOGIC_VERSION = int(os.environ.get("LOGIC_VERSION", "1"))
+# Un flux sans progression est signalé, puis relancé automatiquement
+STREAM_STALLED_AFTER_S = int(os.environ.get("STREAM_STALLED_AFTER_S", "300"))
+STREAM_RESTART_AFTER_S = int(os.environ.get("STREAM_RESTART_AFTER_S", "1200"))
 BUSINESS_SOURCE = os.environ.get("BUSINESS_SOURCE", "all")
 
 PG = {

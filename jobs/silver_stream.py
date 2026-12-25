@@ -43,7 +43,8 @@ def process_events(bronze: DataFrame, batch_id: int) -> None:
     if erased:
         valid = valid.withColumn("user_key", F.when(F.col("user_key").isin(erased),
                                       F.lit(None).cast("string")).otherwise(F.col("user_key")))
-    insert_new(spark, valid, "silver", "events", keys=["event_id"], partition_by=["event_date"])
+    insert_new(spark, valid, "silver", "events", keys=["event_id"], partition_by=["event_date"],
+               date_col="event_date")
     max_ts = flagged.agg(F.max("event_time")).first()[0]
     pg.record_health("silver_events", batch_id, total, total - n_invalid, n_invalid, max_ts)
     flagged.unpersist()

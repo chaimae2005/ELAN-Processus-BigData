@@ -182,6 +182,20 @@ def silver_customers(users_cdc: DataFrame) -> DataFrame:
     )
 
 
+def with_refused_status(orders: DataFrame, payments: DataFrame) -> DataFrame:
+    """Une commande en attente dont au moins un paiement a échoué est « paiement refusé ».
+
+    La boutique garde la commande EN_ATTENTE après un refus (le client peut réessayer) :
+    le refus n'existe donc que dans la table des paiements.
+    """
+    refused = (payments.filter((F.col("status") == "ECHOUE") & (F.coalesce("_op", F.lit("c")) != "d"))
+               .select(F.col("order_id").alias("id")).distinct().withColumn("_refus", F.lit(True)))
+    return (orders.join(refused, "id", "left")
+            .withColumn("status", F.when((F.col("status") == "en attente de paiement") & F.col("_refus"),
+                                         F.lit("paiement refusé")).otherwise(F.col("status")))
+            .drop("_refus"))
+
+
 # --------------------------------------------------------------------------- Gold : indicateurs
 def kpi_measures(df: DataFrame, logic_version: int = config.LOGIC_VERSION) -> DataFrame:
     """Prépare les mesures additives d'un événement.

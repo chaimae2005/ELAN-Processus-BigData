@@ -1,10 +1,16 @@
 """Création de la SparkSession et accès homogène aux tables du lakehouse."""
 from __future__ import annotations
+
+import datetime as dt
+import logging
 import os
+import time
 
 from pyspark.sql import DataFrame, SparkSession
 
 from common import config
+
+log = logging.getLogger("spark")
 
 
 def get_spark(app_name: str) -> SparkSession:
@@ -64,10 +70,12 @@ def write(df: DataFrame, layer: str, table: str, mode: str = "overwrite", partit
 
 
 def insert_new(spark: SparkSession, df: DataFrame, layer: str, table: str, keys: list[str],
-               partition_by: list[str] | None = None) -> None:
+               partition_by: list[str] | None = None, date_col: str | None = None) -> None:
     """Insertion idempotente : n'ajoute que les clés absentes (déduplication inter-lots).
 
     Delta : MERGE ... WHEN NOT MATCHED THEN INSERT. Parquet (tests) : anti-jointure puis append.
+    date_col limite la recherche des doublons aux dates du lot, à un jour près : la table entière
+    n'est plus relue à chaque micro-lot.
     """
     df = df.dropDuplicates(keys)
     if not exists(spark, layer, table):
@@ -77,7 +85,7 @@ def insert_new(spark: SparkSession, df: DataFrame, layer: str, table: str, keys:
         from delta.tables import DeltaTable
 
         target = DeltaTable.forPath(spark, config.path(layer, table))
-        cond = " AND ".join(f"t.{k} = s.{k}" for k in keys)
+        cond = " AND ".join(f"t.{k} = s.{k}" for k in keys) + bounds(df, date_col, margin_days=1)
         target.alias("t").merge(df.alias("s"), cond).whenNotMatchedInsertAll().execute()
     else:
         existing = read(spark, layer, table).select(*keys)
@@ -87,8 +95,22 @@ def insert_new(spark: SparkSession, df: DataFrame, layer: str, table: str, keys:
         w.save(config.path(layer, table))
 
 
+def bounds(df: DataFrame, col: str | None, margin_days: int = 0) -> str:
+    """Condition sur la table cible qui permet à Delta d'ignorer les fichiers hors de la période du lot."""
+    if not col:
+        return ""
+    from pyspark.sql import functions as F
+
+    kind = dict(df.dtypes)[col]
+    low, high = df.agg(F.min(col).cast("string"), F.max(col).cast("string")).first()
+    if low is None:
+        return ""
+    return (f" AND t.{col} >= CAST('{low}' AS {kind}) - INTERVAL {margin_days} DAYS"
+            f" AND t.{col} <= CAST('{high}' AS {kind}) + INTERVAL {margin_days} DAYS")
+
+
 def upsert(spark: SparkSession, df: DataFrame, layer: str, table: str, keys: list[str], order_col: str,
-           compare_order: bool = True) -> None:
+           compare_order: bool = True, range_col: str | None = None) -> None:
     """Upsert « dernière version gagne » (tables issues du CDC)."""
     from pyspark.sql import Window
     from pyspark.sql import functions as F
@@ -102,7 +124,7 @@ def upsert(spark: SparkSession, df: DataFrame, layer: str, table: str, keys: lis
         from delta.tables import DeltaTable
 
         target = DeltaTable.forPath(spark, config.path(layer, table))
-        cond = " AND ".join(f"t.{k} = s.{k}" for k in keys)
+        cond = " AND ".join(f"t.{k} = s.{k}" for k in keys) + bounds(df, range_col)
         merge = target.alias("t").merge(df.alias("s"), cond)
         if compare_order:
             merge = merge.whenMatchedUpdateAll(condition=f"s.{order_col} >= t.{order_col}")
@@ -122,13 +144,38 @@ def write_serving(df: DataFrame, table: str, mode: str = "overwrite") -> None:
      .option("truncate", "true").options(**config.JDBC_PROPS).mode(mode).save())
 
 
-def await_query(query, name: str) -> None:
-    """Publie un heartbeat indépendant de la présence de nouveaux événements."""
+def progress_age(query, started_at: float, now: float | None = None) -> float:
+    """Secondes écoulées depuis la dernière progression du flux.
+
+    Même sans nouvelle donnée, Spark publie une progression toutes les dix secondes environ : une
+    progression ancienne signifie donc qu'un lot est bloqué, et non que la boutique est calme.
+    """
+    now = time.time() if now is None else now
+    stamp = (query.lastProgress or {}).get("timestamp")
+    last = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else started_at
+    return max(0.0, now - max(last, started_at))
+
+
+def watch(query, name: str, started_at: float) -> None:
+    """Publie l'état réel d'un flux. Au-delà de STREAM_RESTART_AFTER_S sans progression, arrête le
+    processus : Docker le relance et le flux reprend au dernier point de contrôle, sans perte."""
     from common.pg import record_runtime
+
+    age = progress_age(query, started_at)
+    record_runtime(name, query.isActive and age < config.STREAM_STALLED_AFTER_S,
+                   (query.lastProgress or {}).get("batchId", -1))
+    if age >= config.STREAM_RESTART_AFTER_S:
+        log.error("Flux %s bloqué depuis %.0f s : redémarrage depuis le point de contrôle", name, age)
+        os._exit(1)
+
+
+def await_query(query, name: str) -> None:
+    """Attend la fin du flux en publiant un état indépendant de la présence de nouveaux événements."""
+    from common.pg import record_runtime
+    started_at = time.time()
     try:
         while query.isActive:
-            progress = query.lastProgress or {}
-            record_runtime(name, True, progress.get("batchId", -1))
+            watch(query, name, started_at)
             query.awaitTermination(30)
         if query.exception():
             raise RuntimeError(str(query.exception()))

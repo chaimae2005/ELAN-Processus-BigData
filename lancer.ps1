@@ -2,8 +2,9 @@ param(
     [ValidateSet('Auto', 'Demo', 'Complet')][string]$Mode = 'Auto',
     [switch]$Rebuild,
     [switch]$Historique,
-    [int]$Jours = 10,
-    [int]$SessionsParJour = 200
+    [switch]$Forcer,
+    [int]$Jours = 30,
+    [int]$SessionsParJour = 1000
 )
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
@@ -38,7 +39,9 @@ if ($Mode -eq 'Demo') {
     & docker @composeArgs exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d ecommerce -c "UPDATE control.generator_settings SET events_per_sec=2 WHERE id=1;"'
 }
 if ($Historique) {
-    & docker @composeArgs run --rm --entrypoint python generator -m generator.commerce_history --days $Jours --sessions-per-day $SessionsParJour
+    $historyArgs = @('--days', $Jours, '--sessions-per-day', $SessionsParJour)
+    if ($Forcer) { $historyArgs += '--force' }
+    & docker @composeArgs run --rm --entrypoint python generator -m generator.commerce_history @historyArgs
     if ($LASTEXITCODE -ne 0) { throw 'Chargement historique echoue.' }
 }
 # Les initialisations restent définies pour les prochains démarrages ; seuls

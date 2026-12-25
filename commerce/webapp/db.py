@@ -1,7 +1,6 @@
 """Accès à PostgreSQL : connexion partagée, petites fonctions de requête, données de départ."""
 
 import os
-import secrets
 from contextlib import contextmanager
 
 import bcrypt

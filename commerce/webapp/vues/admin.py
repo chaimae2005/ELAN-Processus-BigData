@@ -1,11 +1,13 @@
-"""Espace Administrateur : comptes, catalogue, seuils d'alerte, pipeline."""
+"""Administration : comptes, produits, seuils d'alerte, supervision."""
+
+import os
 
 import pandas as pd
 import streamlit as st
 
 import auth
 import db
-from evenements import _producteur
+import ui
 
 ROLES = {"CLIENT": "Client", "COMMERCIAL": "Commercial", "ADMIN": "Administrateur"}
 
@@ -15,23 +17,25 @@ ROLES = {"CLIENT": "Client", "COMMERCIAL": "Commercial", "ADMIN": "Administrateu
 # ---------------------------------------------------------------------------
 def comptes():
     moi = st.session_state.user
-    st.title("👥 Comptes utilisateurs")
-
-    avec_demo = st.toggle("Afficher les clients de démonstration", value=False)
+    droite = ui.entete("Comptes", "Qui peut entrer dans cet espace, et avec quels droits.")
+    with droite:
+        avec_demo = st.toggle("Afficher les clients de démonstration", value=False)
     users = pd.DataFrame(db.lire(
         "SELECT id, nom, email, role, active, created_at FROM users "
-        + ("" if avec_demo else "WHERE email NOT LIKE 'client.demo%%@elan.ma' ") + "ORDER BY id"))
-    c = st.columns(3)
-    for col, role in zip(c, ["CLIENT", "COMMERCIAL", "ADMIN"]):
-        col.metric({"CLIENT": "Clients", "COMMERCIAL": "Commerciaux", "ADMIN": "Administrateurs"}[role], int((users["role"] == role).sum()) if not users.empty else 0, border=True)
-    st.dataframe(users, hide_index=True, column_config={
-        "id": "ID", "nom": "Nom", "email": "E-mail",
-        "role": st.column_config.TextColumn("Rôle"), "active": st.column_config.CheckboxColumn("Actif"),
+        + ("" if avec_demo else "WHERE email NOT LIKE 'client.demo%%@elan.ma' "
+                                "AND email NOT LIKE 'bigdata.demo%%@elan.invalid' ") + "ORDER BY id"))
+    with st.grid(3, min_column_width=180):
+        for role, nom in {"ADMIN": "Administrateurs", "COMMERCIAL": "Commerciaux", "CLIENT": "Clients"}.items():
+            st.metric(nom, int((users["role"] == role).sum()) if not users.empty else 0, border=True)
+    st.dataframe(users.assign(role=users["role"].map(lambda r: [ROLES[r]])), hide_index=True, column_config={
+        "id": "N°", "nom": "Nom", "email": "E-mail",
+        "role": st.column_config.MultiselectColumn("Rôle", options=list(ROLES.values()), color=["gray", "blue", "violet"]),
+        "active": st.column_config.CheckboxColumn("Actif"),
         "created_at": st.column_config.DatetimeColumn("Créé le", format="DD/MM/YYYY HH:mm")})
 
-    gauche, droite = st.columns(2, gap="large")
-    with gauche, st.form("nouveau_compte", clear_on_submit=True):
-        st.subheader("Créer un compte interne")
+    gauche, droite = st.columns(2, gap="small")
+    with gauche, ui.carte("nouveau", "Créer un compte interne", height="stretch"), \
+            st.form("nouveau_compte", clear_on_submit=True, border=False):
         nom = st.text_input("Nom")
         email = st.text_input("E-mail")
         mdp = st.text_input("Mot de passe provisoire", type="password")
@@ -42,27 +46,26 @@ def comptes():
                 st.error(erreur)
             else:
                 db.ecrire("UPDATE users SET role = %s WHERE id = %s", (role, user["id"]))
-                db.journaliser(moi["id"], "COMPTE_CREE", f"{user['email']} ({role})")
+                db.journaliser(moi["id"], "COMPTE_CREE", f"compte {user['id']} ({role})")
                 st.success(f"Compte {ROLES[role]} créé pour {user['email']}.")
 
-    with droite:
-        st.subheader("Modifier un compte")
+    with droite, ui.carte("modifier", "Modifier un compte", height="stretch"):
         if users.empty:
             return
         choix = st.selectbox("Compte", users["id"].tolist(),
-                             format_func=lambda i: f"{users.set_index('id').loc[i, 'nom']} · "
+                             format_func=lambda i: f"{users.set_index('id').loc[i, 'nom']}, "
                                                    f"{users.set_index('id').loc[i, 'email']}")
         cible = users.set_index("id").loc[choix]
         soi_meme = int(choix) == moi["id"]
-        with st.form("modifier_compte"):
+        with st.form("modifier_compte", border=False):
             nouveau_role = st.selectbox("Rôle", list(ROLES), index=list(ROLES).index(cible["role"]),
                                         format_func=lambda value: ROLES[value], disabled=soi_meme)
             actif = st.toggle("Compte actif", value=bool(cible["active"]), disabled=soi_meme)
             if soi_meme:
                 st.caption("Vous ne pouvez pas modifier votre propre rôle ni désactiver votre compte.")
-            if st.form_submit_button("Enregistrer", type="primary", disabled=soi_meme):
+            if st.form_submit_button("Enregistrer le compte", type="primary", disabled=soi_meme):
                 db.ecrire("UPDATE users SET role = %s, active = %s WHERE id = %s", (nouveau_role, actif, int(choix)))
-                db.journaliser(moi["id"], "COMPTE_MODIFIE", f"{cible['email']} → {nouveau_role}, actif={actif}")
+                db.journaliser(moi["id"], "COMPTE_MODIFIE", f"compte {int(choix)} → {nouveau_role}, actif={actif}")
                 st.rerun()
 
 
@@ -71,13 +74,12 @@ def comptes():
 # ---------------------------------------------------------------------------
 def catalogue():
     moi = st.session_state.user
-    st.title("🗂️ Catalogue produits")
+    ui.entete("Produits", "Modifiez le tableau, puis enregistrez. La boutique est mise à jour aussitôt.")
     produits = pd.DataFrame(db.lire(
         "SELECT id, CASE WHEN image_url LIKE 'https://images.unsplash.com/%%' THEN image_url || '?w=160&h=200&fit=crop&q=60' ELSE image_url END AS photo, nom, categorie, prix_cents / 100.0 AS prix, active FROM products ORDER BY id"))
     produits["prix"] = produits["prix"].astype(float)
-    st.caption("Modifiez directement le tableau puis cliquez sur « Enregistrer les modifications ».")
     edite = st.data_editor(produits, hide_index=True, disabled=["id", "photo"], key="editeur_produits", column_config={
-        "id": "ID", "photo": st.column_config.ImageColumn("Photo", width="small"), "nom": "Nom",
+        "id": "N°", "photo": st.column_config.ImageColumn("Photo", width="small"), "nom": "Nom",
         "categorie": "Catégorie", "prix": st.column_config.NumberColumn("Prix (MAD)", min_value=0.01, format="%.2f"),
         "active": st.column_config.CheckboxColumn("En vente")})
     if st.button("Enregistrer les modifications", type="primary"):
@@ -91,15 +93,14 @@ def catalogue():
         db.journaliser(moi["id"], "CATALOGUE_MODIFIE", f"{n} produit(s)")
         st.success(f"{n} produit(s) mis à jour.")
 
-    with st.form("nouveau_produit", clear_on_submit=True):
-        st.subheader("Ajouter un produit")
+    with ui.carte("ajout", "Ajouter un produit"), st.form("nouveau_produit", clear_on_submit=True, border=False):
         a, b, c, d = st.columns([1.6, 1.1, 0.9, 1.4])
         nom = a.text_input("Nom")
         categorie = b.selectbox("Catégorie", sorted(set(produits["categorie"])) or ["Divers"], accept_new_options=True)
         prix = c.number_input("Prix (MAD)", min_value=1.0, value=199.0, step=10.0)
         icone = d.text_input("Lien de la photo", placeholder="https://…")
         description = st.text_input("Description")
-        if st.form_submit_button("Ajouter", type="primary"):
+        if st.form_submit_button("Ajouter le produit", type="primary"):
             if len(nom.strip()) < 2:
                 st.error("Indiquez un nom de produit.")
             else:
@@ -115,7 +116,7 @@ def catalogue():
 # ---------------------------------------------------------------------------
 def seuils():
     moi = st.session_state.user
-    st.title("🎚️ Seuils d'alerte")
+    ui.entete("Seuils d'alerte", "À partir de quand une variation devient une alerte.")
     st.caption("AL-01 et AL-04 : seuil en proportion (0,20 = 20 %). AL-02 : part du CA de la veille (0,60 = 60 %). "
                "AL-03 : multiple de la moyenne (3 = trois fois).")
     regles = pd.DataFrame(db.lire("SELECT * FROM alert_rules ORDER BY code"))
@@ -139,12 +140,17 @@ def seuils():
 # ---------------------------------------------------------------------------
 # Pipeline
 # ---------------------------------------------------------------------------
+@st.cache_resource
+def _client_kafka():
+    from confluent_kafka.admin import AdminClient
+    return AdminClient({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"]})
+
+
 def _etat_kafka():
-    producteur = _producteur()
-    if producteur is None:
+    if not os.environ.get("KAFKA_BOOTSTRAP"):
         return None
     try:
-        topics = producteur.list_topics(timeout=2).topics
+        topics = _client_kafka().list_topics(timeout=2).topics
         return sorted(t for t in topics if not t.startswith("__"))
     except Exception:
         return None
@@ -152,52 +158,57 @@ def _etat_kafka():
 
 def pipeline():
     import bigdata_db as bd
-    st.title("🛰️ Supervision du pipeline")
+    ui.entete("Supervision", "État des composants en direct et journal des actions.")
 
     @st.fragment(run_every=5)
-    def contenu():
+    def indicateurs():
         topics = _etat_kafka()
         recus = db.lire_un(
             """SELECT COUNT(*) FILTER (WHERE updated_at >= now() - interval '5 minutes') AS recents,
-                      COUNT(*) AS total, MAX(updated_at) AS dernier,
-                      EXTRACT(EPOCH FROM now()-MAX(updated_at)) AS latence
+                      MAX(updated_at) AS dernier, EXTRACT(EPOCH FROM now()-MAX(updated_at)) AS age
                FROM kpi_1min WHERE category='ALL'""")
-        c = st.columns(4)
-        c[0].metric("Kafka", "🟢 En ligne" if topics else "🔴 Hors ligne", border=True,
-                    help=", ".join(topics) if topics else "Le service kafka n'est pas lancé ou pas joignable.")
-        c[1].metric("Minutes Gold publiées (5 min)", recus["recents"], border=True)
-        c[2].metric("Depuis le dernier lot", 
-                    "—" if recus["latence"] is None else f"{float(recus['latence']):.1f} s", border=True,
-                    help="Temps écoulé depuis la dernière publication Gold. Un flux sans nouvel achat peut rester inactif.")
-        c[3].metric("Dernière publication", "—" if not recus["dernier"] else f"{recus['dernier']:%H:%M:%S}", border=True)
-        if topics:
-            st.caption("Topics : " + " · ".join(topics))
+        age = None if recus["age"] is None else float(recus["age"])
+        depuis = "—" if age is None else f"{age:.0f} s" if age < 120 else f"{age / 60:.0f} min" if age < 7200 else f"{age / 3600:.0f} h"
+        with st.grid(4, min_column_width=150):
+            st.metric("Kafka", "En ligne" if topics else "Hors ligne", border=True,
+                      help=", ".join(topics) if topics else "Le service kafka n'est pas lancé ou pas joignable.")
+            st.metric("Minutes publiées en 5 min", recus["recents"], border=True)
+            st.metric("Dernier calcul il y a", depuis, border=True,
+                      help="Sans nouvelle visite sur la boutique, aucun calcul n'est nécessaire.")
+            st.metric("Dernière publication", "—" if not recus["dernier"] else f"{recus['dernier']:%H:%M:%S}", border=True)
+    indicateurs()
 
-        st.subheader("Dernières minutes calculées par Spark")
+    minutes, flux, audit = st.tabs(["Dernières minutes calculées", "Flux et composants", "Journal d'audit"])
+    with minutes:
         evts = pd.DataFrame(db.lire(
-            """SELECT window_start AS "Minute",revenue_cents/100.0 AS "CA (MAD)",
-                      orders_created AS "Commandes",orders_paid AS "Payées",payments_failed AS "Échecs",
-                      updated_at AS "Publication" FROM kpi_1min WHERE category='ALL'
-                      ORDER BY window_start DESC LIMIT 15"""))
+            """SELECT window_start, revenue_cents/100.0 AS ca, orders_created, orders_paid, payments_failed, updated_at
+               FROM kpi_1min WHERE category='ALL' ORDER BY window_start DESC LIMIT 30"""))
         if evts.empty:
-            st.info("Aucun KPI publié pour le moment. Lancez LANCER.bat puis passez une commande dans la boutique.")
+            st.info("Rien à afficher. Lancez LANCER.bat, puis passez une commande dans la boutique.")
         else:
-            st.dataframe(evts, hide_index=True)
-        runtime = bd.table("SELECT query_name AS flux,active,last_batch_id AS lot,updated_at AS heartbeat "
-                           "FROM serving.pipeline_runtime ORDER BY query_name")
+            st.dataframe(evts.assign(ca=evts["ca"].astype(float).round()), hide_index=True, column_config={
+                "window_start": st.column_config.DatetimeColumn("Minute", format="DD/MM HH:mm"),
+                "ca": ui.mad("Encaissé"), "orders_created": "Commandes",
+                "orders_paid": "Payées", "payments_failed": "Refusées",
+                "updated_at": st.column_config.DatetimeColumn("Publiée à", format="HH:mm:ss")})
+    with flux:
+        runtime = bd.table("SELECT query_name,active AND updated_at > now()-interval '2 minutes' AS actif,last_batch_id,"
+                           "updated_at FROM serving.pipeline_runtime ORDER BY query_name")
         if runtime:
-            st.subheader("Flux du médaillon")
-            st.dataframe(pd.DataFrame(runtime), hide_index=True)
-
-        statut = db.lire("SELECT * FROM pipeline_status ORDER BY component")
+            st.dataframe(pd.DataFrame(runtime), hide_index=True, column_config={
+                "query_name": "Flux Spark", "actif": st.column_config.CheckboxColumn("Actif"), "last_batch_id": "Dernier lot",
+                "updated_at": st.column_config.DatetimeColumn("Signe de vie", format="DD/MM HH:mm:ss")})
+        else:
+            st.info("Spark n'a pas encore démarré.")
+        statut = db.lire("SELECT component,last_event_time,last_batch_at FROM pipeline_status ORDER BY component")
         if statut:
-            st.subheader("État des composants")
-            st.dataframe(pd.DataFrame(statut), hide_index=True)
-
-        st.subheader("Journal d'audit")
+            st.dataframe(pd.DataFrame(statut), hide_index=True, column_config={
+                "component": "Composant",
+                "last_event_time": st.column_config.DatetimeColumn("Dernier événement", format="DD/MM HH:mm:ss"),
+                "last_batch_at": st.column_config.DatetimeColumn("Dernier lot", format="DD/MM HH:mm:ss")})
+    with audit:
         st.dataframe(pd.DataFrame(db.lire(
-            """SELECT to_char(a.created_at, 'DD/MM HH24:MI:SS') AS "Date", COALESCE(u.email, '—') AS "Compte",
-                      a.action AS "Action", COALESCE(a.target, '') AS "Cible"
-               FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 15""")), hide_index=True)
-
-    contenu()
+            """SELECT a.created_at, COALESCE(u.email, '—') AS compte, a.action, COALESCE(a.target, '') AS cible
+               FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 50""")), hide_index=True,
+            column_config={"created_at": st.column_config.DatetimeColumn("Date", format="DD/MM/YYYY HH:mm:ss"),
+                           "compte": "Compte", "action": "Action", "cible": "Détail"})

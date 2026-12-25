@@ -5,7 +5,7 @@ from pyspark.sql import functions as F
 
 from common import config
 from common.spark import exists, get_spark, read, write, write_serving
-from common.transforms import business_events, compute_kpis
+from common.transforms import business_events, compute_kpis, with_refused_status
 
 spark = get_spark("gold-batch")
 events = business_events(read(spark, "silver", "events"))
@@ -45,6 +45,8 @@ if exists(spark, "silver", "orders") and exists(spark, "silver", "order_lines"):
         df = read(spark, "silver", table)
         if config.BUSINESS_SOURCE == "commerce":
             df = df.filter(F.col(key).startswith("ELAN-"))
+        if table == "orders" and exists(spark, "silver", "payments"):
+            df = with_refused_status(df, read(spark, "silver", "payments"))
         df.createOrReplaceTempView(table)
     sessions.createOrReplaceTempView("sessions")
     cube = spark.sql("""
@@ -92,6 +94,7 @@ if exists(spark, "silver", "orders") and exists(spark, "silver", "order_lines"):
                datediff(current_date(), max(created_at)) AS recence_jours
         FROM orders WHERE user_key IS NOT NULL AND coalesce(_op, 'c') <> 'd'
         GROUP BY user_key
+        HAVING max(created_at) >= add_months(current_date(), -36)  -- rétention RGPD : 3 ans
     """).withColumn(
         "segment",
         F.when((F.col("recence_jours") <= 30) & (F.col("nb_payees") >= 3), "Fidèle")

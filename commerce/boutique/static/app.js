@@ -117,8 +117,8 @@ async function api(chemin, options = {}) {
   }
   return donnees;
 }
-function suivre(type, product_id = null) {
-  api("/api/evenement", { method: "POST", body: { type, product_id } }).catch(() => {});
+function suivre(type, product_id = null, quantite = 1) {
+  api("/api/evenement", { method: "POST", body: { type, product_id, quantite } }).catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -215,19 +215,24 @@ function sauverPanier() {
 function ajouterAuPanier(id, quantite = 1, { silencieux = false } = {}) {
   const p = produit(id);
   if (!p) return;
-  etat.panier[p.id] = Math.min((etat.panier[p.id] || 0) + quantite, 20);
+  const avant = etat.panier[p.id] || 0;
+  etat.panier[p.id] = Math.min(avant + quantite, 20);
+  const ajoutes = etat.panier[p.id] - avant;
   sauverPanier();
-  suivre("add_to_cart", p.id);
+  if (ajoutes > 0) suivre("add_to_cart", p.id, ajoutes);
   const pastille = $("#nb-panier");
   pastille.classList.remove("rebond"); void pastille.offsetWidth; pastille.classList.add("rebond");
   if (!silencieux) toast(`${esc(p.nom)} ajouté au panier <u data-ouvrir-panier>Voir le panier</u>`);
 }
 
 function changerQuantite(id, delta) {
-  const q = (etat.panier[id] || 0) + delta;
-  if (q <= 0) delete etat.panier[id];
-  else etat.panier[id] = Math.min(q, 20);
+  const avant = etat.panier[id] || 0;
+  const q = Math.max(0, Math.min(avant + delta, 20));
+  if (q === 0) delete etat.panier[id];
+  else etat.panier[id] = q;
   sauverPanier();
+  if (q > avant) suivre("add_to_cart", Number(id), q - avant);
+  if (q < avant) suivre("remove_from_cart", Number(id), avant - q);
 }
 
 function basculerFavori(id) {
@@ -658,6 +663,13 @@ function pageCommande() {
           </div>
           <div class="bloc">
             <h2>Paiement</h2>
+            <div class="champ" style="margin-bottom:18px"><label for="c-moyen">Moyen de paiement</label>
+              <select id="c-moyen">
+                <option value="carte">Carte bancaire</option>
+                <option value="portefeuille">Portefeuille électronique</option>
+                <option value="paiement_livraison">Paiement à la livraison</option>
+              </select><span class="aide">Démonstration : l'encaissement est simulé immédiatement, quel que soit le moyen choisi.</span></div>
+            <div id="champs-carte">
             <div class="carte-bancaire">
               <div class="haut"><span class="puce"></span><span>VISA</span></div>
               <div class="numero" id="apercu-numero">4242 4242 4242 4242</div>
@@ -669,9 +681,10 @@ function pageCommande() {
               <div class="champ"><label for="c-exp">Expiration (MM/AA)</label><input id="c-exp" inputmode="numeric" autocomplete="off" value="12/28" maxlength="5"><span class="aide"></span></div>
               <div class="champ"><label for="c-cvc">Code de sécurité</label><input id="c-cvc" inputmode="numeric" autocomplete="off" value="123" maxlength="4"><span class="aide"></span></div>
             </div>
+            </div>
             <label class="interrupteur" style="margin-top:22px">
               <input type="checkbox" id="refus"><span class="piste"></span>
-              Simuler un refus de la banque (démonstration de l'alerte « échecs de paiement »)
+              Simuler un refus du paiement (démonstration de l'alerte « échecs de paiement »)
             </label>
           </div>
         </div>
@@ -700,6 +713,8 @@ function pageCommande() {
       if (aide) aide.textContent = aide.dataset.base ?? "";
     }));
 
+  $("#c-moyen").addEventListener("change", e => { $("#champs-carte").hidden = e.target.value !== "carte"; });
+
   // Mise en forme de la carte pendant la saisie
   const num = $("#c-num"), exp = $("#c-exp");
   num.addEventListener("input", () => {
@@ -726,12 +741,12 @@ function pageCommande() {
       if (!etat.commandeEnAttente) {
         const commande = await api("/api/commandes", {
           method: "POST",
-          body: { lignes: lignesPanier().map(({ p, q }) => ({ product_id: p.id, quantite: q })) },
+          body: { lignes: lignesPanier().map(({ p, q }) => ({ product_id: p.id, quantite: q })), ville: $("#l-ville").value, moyen_paiement: $("#c-moyen").value },
         });
         etat.commandeEnAttente = commande.id;
       }
       await new Promise(r => setTimeout(r, 900)); // le temps de « contacter la banque »
-      await api(`/api/commandes/${etat.commandeEnAttente}/payer`, { method: "POST", body: { refus_banque: $("#refus").checked } });
+      await api(`/api/commandes/${etat.commandeEnAttente}/payer`, { method: "POST", body: { refus_banque: $("#refus").checked, moyen_paiement: $("#c-moyen").value } });
       const id = etat.commandeEnAttente;
       sessionStorage.setItem("elan_derniere", JSON.stringify({ id, lignes: lignesPanier().map(({ p, q }) => ({ id: p.id, q })), total: totalPanier(), ville: $("#l-ville").value }));
       etat.panier = {};
@@ -764,6 +779,7 @@ function validerCommande() {
   regle("#l-tel", v => /^(0|212)[5-7]\d{8}$/.test(v.replace(/\D/g, "")), "Numéro marocain attendu, par exemple 06 12 34 56 78.");
   regle("#l-adresse", v => v.length >= 6, "Indiquez une adresse complète.");
   regle("#l-cp", v => /^\d{5}$/.test(v), "5 chiffres, par exemple 20000.");
+  if ($("#c-moyen").value === "carte") {
   regle("#c-num", v => v.replace(/\s/g, "").length === 16, "16 chiffres attendus.");
   regle("#c-nom", v => v.length >= 2, "Indiquez le nom inscrit sur la carte.");
   regle("#c-exp", v => {
@@ -772,6 +788,7 @@ function validerCommande() {
     return new Date(2000 + +m[2], +m[1], 1) > new Date();
   }, "Date invalide ou carte expirée.");
   regle("#c-cvc", v => /^\d{3,4}$/.test(v), "3 ou 4 chiffres.");
+  }
   if (!ok) toast("Vérifiez les champs signalés", "erreur");
   return ok;
 }
@@ -933,7 +950,7 @@ document.addEventListener("click", e => {
     return;
   }
   if (d.qte) return changerQuantite(d.qte, Number(d.delta));
-  if (d.retirer) { const p = produit(d.retirer); delete etat.panier[d.retirer]; sauverPanier(); return toast(`${esc(p?.nom || "Produit")} retiré du panier`); }
+  if (d.retirer) { const p = produit(d.retirer); changerQuantite(d.retirer, -(etat.panier[d.retirer] || 0)); return toast(`${esc(p?.nom || "Produit")} retiré du panier`); }
   if (d.commander !== undefined) { fermerPanier(); if (exigerConnexion("#/commande")) location.hash = "#/commande"; return; }
   if (d.ouvrirPanier !== undefined) return ouvrirPanier();
   if (d.deconnexion !== undefined) return deconnexion();

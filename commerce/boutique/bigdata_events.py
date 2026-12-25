@@ -17,8 +17,9 @@ def normaliser(event):
         "order_id": "ELAN-" + str(oid) if oid else None,
         "category": event.get("category"), "amount": amount,
         "price": amount if pid else None, "qty": int(event.get("qty", 1)) if pid else None,
-        "device": "desktop", "traffic_source": "direct", "city": None,
-        "payment_method": "carte" if kind.startswith("payment_") else None,
+        "device": event.get("device") or "desktop", "traffic_source": event.get("traffic_source") or "direct",
+        "city": event.get("city"),
+        "payment_method": event.get("payment_method") or ("carte" if kind.startswith("payment_") else None),
         "producer": "commerce-" + event.get("source", "boutique"), "schema_version": 1,
     }
 
@@ -27,7 +28,8 @@ def publier_bigdata(producer, event, debut=False):
     normalized = normaliser(event)
     if debut:
         first = {**normalized, "event_id": str(uuid.uuid4()), "event_type": "session_start",
-                 "product_id": None, "order_id": None, "price": None, "qty": None, "amount": None}
+                 "product_id": None, "order_id": None, "price": None, "qty": None, "amount": None,
+                 "payment_method": None}
         producer.produce("ecom.events", key=first["session_id"], value=json.dumps(first, ensure_ascii=False))
     producer.produce("ecom.events", key=normalized["session_id"], value=json.dumps(normalized, ensure_ascii=False))
     producer.poll(0)

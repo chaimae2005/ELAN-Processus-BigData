@@ -1,23 +1,24 @@
-"""ÉLAN Big Data — Application Web de suivi des ventes en temps réel (Streamlit).
+"""ÉLAN Big Data — tableau de bord de l'équipe (Streamlit).
 
 Lancer :  streamlit run webapp/app.py   (ou via Docker : service « commerce-webapp », http://localhost:8501)
 """
 
 import streamlit as st
 
-st.set_page_config(page_title="ÉLAN · Processus décisionnel Big Data", page_icon="📈", layout="wide")
+st.set_page_config(page_title="ÉLAN, pilotage", page_icon="static/icone.svg", layout="wide")
 
 import auth  # noqa: E402
 import db  # noqa: E402
 import registre  # noqa: E402
-from vues import admin, client, commercial, public  # noqa: E402
-from vues import bigdata
+import ui  # noqa: E402
+from vues import admin, bigdata, commercial, public  # noqa: E402
 
+st.html(ui.CSS)
 
 try:
     db.initialiser()
 except Exception as e:  # base pas encore prête
-    st.error("Impossible de joindre la base PostgreSQL. Vérifiez que le conteneur « postgres » tourne.")
+    st.error("Impossible de joindre la base PostgreSQL. Vérifiez que le conteneur « postgres » tourne, puis actualisez.")
     st.caption(f"Détail : {type(e).__name__}")
     st.stop()
 
@@ -26,24 +27,34 @@ if st.session_state.get("user"):
     st.session_state.user = auth.rafraichir(st.session_state.user)
 user = st.session_state.get("user")
 
-P = registre.PAGES
-P["connexion"] = st.Page(public.connexion, title="Connexion", icon="🔑", url_path="connexion", default=not user)
-P["inscription"] = st.Page(public.inscription, title="Inscription", icon="📝", url_path="inscription")
-P["boutique"] = st.Page(client.boutique, title="Boutique", icon="🛍️", url_path="boutique",
-                        default=bool(user) and user["role"] == "CLIENT")
-P["mes_commandes"] = st.Page(client.mes_commandes, title="Mes commandes", icon="📦", url_path="mes-commandes")
-P["dashboard"] = st.Page(commercial.dashboard, title="Vue d’ensemble", icon=":material/dashboard:", url_path="dashboard",
-                         default=bool(user) and user["role"] != "CLIENT")
-P["alertes"] = st.Page(commercial.alertes, title="Alertes", icon="🚨", url_path="alertes")
-P["comptes"] = st.Page(admin.comptes, title="Comptes", icon="👥", url_path="admin-comptes")
-P["catalogue"] = st.Page(admin.catalogue, title="Catalogue", icon="🗂️", url_path="admin-catalogue")
-P["seuils"] = st.Page(admin.seuils, title="Seuils d'alerte", icon="🎚️", url_path="admin-seuils")
-P["pipeline"] = st.Page(admin.pipeline, title="Pipeline", icon="🛰️", url_path="admin-pipeline")
-P["bigdata"] = st.Page(bigdata.plateforme, title="Plateforme Big Data", icon="🧩", url_path="bigdata")
-P["cube"] = st.Page(bigdata.cube, title="Cube analytique", icon="📐", url_path="cube")
-P["modeles"] = st.Page(bigdata.modeles, title="Modèles ML", icon="🔮", url_path="modeles")
-P["qualite"] = st.Page(bigdata.qualite, title="Qualité et catalogue", icon="✅", url_path="qualite")
-P["rgpd"] = st.Page(bigdata.gouvernance, title="Gouvernance et RGPD", icon="🔐", url_path="gouvernance")
+
+def page(cle, fonction, titre, icone, chemin, **options):
+    registre.PAGES[cle] = st.Page(fonction, title=titre, icon=f":material/{icone}:", url_path=chemin, **options)
+    return registre.PAGES[cle]
+
+
+connexion = page("connexion", public.connexion, "Connexion", "login", "connexion", default=not user)
+MENU = {
+    "Pilotage": [
+        page("dashboard", commercial.dashboard, "Vue d'ensemble", "space_dashboard", "dashboard", default=bool(user)),
+        page("alertes", commercial.alertes, "Alertes", "notifications", "alertes"),
+    ],
+    "Analyse": [
+        page("cube", bigdata.cube, "Cube des ventes", "deployed_code", "cube"),
+        page("modeles", bigdata.modeles, "Prédiction d'abandon", "network_intelligence", "modeles"),
+    ],
+    "Données": [
+        page("bigdata", bigdata.plateforme, "Plateforme Big Data", "account_tree", "bigdata"),
+        page("qualite", bigdata.qualite, "Qualité et métadonnées", "verified", "qualite"),
+    ],
+}
+ADMINISTRATION = [
+    page("catalogue", admin.catalogue, "Produits", "inventory_2", "admin-catalogue"),
+    page("comptes", admin.comptes, "Comptes", "group", "admin-comptes"),
+    page("seuils", admin.seuils, "Seuils d'alerte", "tune", "admin-seuils"),
+    page("pipeline", admin.pipeline, "Supervision", "monitoring", "admin-pipeline"),
+    page("rgpd", bigdata.gouvernance, "Protection des données", "shield_person", "gouvernance"),
+]
 
 
 def deconnexion():
@@ -54,31 +65,23 @@ def deconnexion():
 
 
 if not user:
-    navigation = [P["connexion"]]
-elif user["role"] == "CLIENT":
-    # Les clients achètent sur la boutique Élan (http://localhost:8000)
-    navigation = {"Boutique": [P["boutique"], P["mes_commandes"]]}
-else:
-    navigation = {"Suivi des ventes": [P["dashboard"], P["alertes"]]}
-    navigation["Processus décisionnel Big Data"] = [P["bigdata"], P["cube"], P["modeles"], P["qualite"]]
-    if user["role"] == "ADMIN":
-        navigation["Administration"] = [P["comptes"], P["catalogue"], P["seuils"], P["pipeline"]]
-        navigation["Administration"].append(P["rgpd"])
+    # Toutes les adresses restent connues : actualiser /cube redemande la connexion, puis revient sur /cube.
+    st.navigation([connexion, *(p for groupe in MENU.values() for p in groupe), *ADMINISTRATION], position="hidden")
+    public.connexion()
+    st.stop()
 
-page = st.navigation(navigation)
-
-with st.sidebar:
-    st.markdown("### 📈 ÉLAN Big Data")
-    st.caption("Processus décisionnel Big Data")
-    if user:
-        libelle = {"ADMIN": "Administrateur", "COMMERCIAL": "Commercial", "CLIENT": "Client"}[user["role"]]
-        st.markdown(f"**{user['nom']}**  \n{user['email']}")
-        st.caption(f"Rôle : {libelle}")
-        if st.button("Se déconnecter", icon="🚪", width="stretch"):
-            deconnexion()
+if user["role"] == "ADMIN":
+    MENU["Administration"] = ADMINISTRATION
+courante = st.navigation(MENU, expanded=True)
+st.logo("static/logo-clair.svg", icon_image="static/logo-sombre.svg", size="large")
+with st.sidebar.container(gap="xsmall"):
+    libelle = {"ADMIN": "Administrateur", "COMMERCIAL": "Commercial"}[user["role"]]
+    st.markdown(f"**{user['nom']}**")
+    st.caption(user["email"] if user["nom"] == libelle else f"{libelle}, {user['email']}")
+    if st.button("Se déconnecter", icon=":material/logout:", type="tertiary"):
+        deconnexion()
 
 if "flash" in st.session_state:
-    texte, icone = st.session_state.pop("flash")
-    st.toast(texte, icon=icone)
+    st.toast(st.session_state.pop("flash"), icon=":material/check_circle:")
 
-page.run()
+courante.run()

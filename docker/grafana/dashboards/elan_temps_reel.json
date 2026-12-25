@@ -11,7 +11,7 @@
   "to": "now"
  },
  "schemaVersion": 39,
- "version": 1,
+ "version": 2,
  "editable": true,
  "panels": [
   {
@@ -181,7 +181,8 @@
        }
       ]
      },
-     "decimals": 1
+     "decimals": 1,
+     "noValue": "Aucun paiement"
     },
     "overrides": []
    },

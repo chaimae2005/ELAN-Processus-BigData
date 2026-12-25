@@ -21,15 +21,23 @@ Commercial : `commercial@elan.ma` / `Commercial@2026`.
 Les clients s'inscrivent dans la boutique. Les paiements sont simulés.
 Les secrets des services sont configurés dans `.env`, à partir de `.env.example`.
 
+| Fichier à lancer | Rôle |
+|---|---|
+| `LANCER.bat` | Démarre la plateforme |
+| `CHARGER_HISTORIQUE.bat` | Ajoute 30 jours de données synthétiques, une seule fois |
+| `TRAFIC_DIRECT.bat` | Simule des clients en direct pendant 30 minutes |
+| `SCENARIO_ECHECS_PAIEMENT.bat` | Provoque un pic de refus (alerte AL-01) |
+| `ARRETER.bat` | Arrête les services en conservant les données |
+
 ```powershell
 .\lancer.ps1 -Mode Demo
-.\lancer.ps1 -Historique -Jours 10 -SessionsParJour 200
+.\lancer.ps1 -Historique                                  # 30 jours x 1000 sessions
+.\lancer.ps1 -Historique -Jours 60 -SessionsParJour 6000   # gros volume, mode Complet
 .\lancer.ps1 -Mode Complet -Rebuild
 ```
 
 Le mode Demo utilise Spark local pour une machine disposant de 8 Go pour Docker.
 Le mode Complet configure deux workers Spark et demande 12 à 16 Go pour Docker.
-**ARRETER.bat** arrête les services en conservant les données.
 
 ## Architecture Kappa et médaillon
 
@@ -44,6 +52,7 @@ Les événements web utilisent `ecom.events`.
 - **Airflow** : orchestration de la chaîne, rafraîchissement et maintenance.
 - **Streamlit / Superset / Grafana** : pilotage commercial et monitoring.
 
+Le choix de Kappa, sa comparaison avec Lambda et ses limites sont dans `docs/architecture.md`.
 Le DAG `elan_rejeu_kappa` compare deux logiques sur le même journal Kafka.
 Les droits sont séparés entre application, ingestion, traitement et lecture BI.
 Le client dispose du consentement marketing, de l'export et d'une demande d'effacement.
@@ -53,9 +62,11 @@ Le client dispose du consentement marketing, de l'export et d'une demande d'effa
 - `commerce/boutique/` : API FastAPI et site HTML/CSS/JavaScript.
 - `commerce/webapp/` : dashboard Streamlit, administration et pages Big Data.
 - `jobs/` : streaming, cube, features, modèles, rejeu et gouvernance.
-- `generator/commerce_history.py` : génération de données réalistes.
+- `generator/commerce_history.py` et `commerce_live.py` : historique et trafic en direct de la boutique.
+- `generator/generator.py` : modèle de comportement client, commun aux deux.
 - `governance/` : catalogue, classifications, rétention et lignage.
 - `docker/` et fichiers Compose : déploiement local.
+- `tests/` : tests automatiques (`python -m pytest tests`) et contrôles à lancer sur la plateforme.
 
 Le projet utilise des données synthétiques. Les mécanismes RGPD sont ceux d'un
 prototype académique et ne constituent pas une certification juridique.

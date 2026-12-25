@@ -1,2 +1,11 @@
 pytest>=8,<10
 ty>=1,<2
+# Dépendances des tests automatiques
+pyspark==3.5.3
+setuptools<75
+pyyaml==6.0.2
+fastapi
+httpx
+itsdangerous
+bcrypt
+psycopg2-binary
